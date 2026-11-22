@@ -45,7 +45,9 @@ const S = {
 
 // ---------------------------------------------------------- model helpers --
 const clipDur = (c) => Math.max(0, c.out - c.in);
+let layoutCache = null; // set only for the duration of one playback frame
 function mainLayout() {
+  if (layoutCache) return layoutCache;
   let t = 0;
   return S.p.main.map((c, i) => { const r = { c, i, start: t, end: t + clipDur(c) }; t = r.end; return r; });
 }
@@ -501,6 +503,12 @@ function renderTexts() {
       textEls.set(tx.id, el);
     }
     const fs = tx.size * H;
+    const op = String(fadeFactor(S.t - tx.start, tx.dur, tx.fadeIn, tx.fadeOut) || (S.playing ? 0 : 1));
+    if (el.style.opacity !== op) el.style.opacity = op;
+    el.classList.toggle("sel", S.sel?.kind === "text" && S.sel.id === tx.id);
+    const sig = [tx.text, tx.x, tx.y, tx.font, fs, tx.color, tx.outline, tx.outlineColor, tx.box, tx.boxColor].join("|");
+    if (el.__sig === sig) continue;
+    el.__sig = sig;
     el.textContent = tx.text;
     el.style.left = tx.x * 100 + "%";
     el.style.top = tx.y * 100 + "%";
@@ -510,8 +518,6 @@ function renderTexts() {
     el.style.webkitTextStroke = tx.outline ? `${fs * 0.14}px ${tx.outlineColor || "#000"}` : "0";
     el.style.background = tx.box ? hexA(tx.boxColor || "#000000", 0.6) : "transparent";
     el.style.padding = tx.box ? `${fs * 0.3}px` : "0";
-    el.style.opacity = fadeFactor(S.t - tx.start, tx.dur, tx.fadeIn, tx.fadeOut) || (S.playing ? 0 : 1);
-    el.classList.toggle("sel", S.sel?.kind === "text" && S.sel.id === tx.id);
   }
   for (const [id, el] of textEls) if (!live.has(id)) { el.remove(); textEls.delete(id); }
 }
@@ -630,7 +636,8 @@ function tick(now) {
   const total = totalDur();
   if (t >= total) { S.t = total; pause(); updatePlayhead(); return; }
   S.t = t;
-  renderPreview();
+  layoutCache = mainLayout();
+  try { renderPreview(); } finally { layoutCache = null; }
   updatePlayhead();
   $("#tcCur").textContent = fmt(S.t);
   // keep the playhead in view
