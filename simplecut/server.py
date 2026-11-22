@@ -21,7 +21,9 @@ from .media import MediaStore
 WEB = os.path.join(os.path.dirname(__file__), "web")
 DATA = os.path.join(os.environ.get("XDG_DATA_HOME",
                                    os.path.expanduser("~/.local/share")), "simplecut")
-os.makedirs(DATA, exist_ok=True)
+PROJECTS = os.path.join(DATA, "projects")
+os.makedirs(PROJECTS, exist_ok=True)
+PID_RE = r"[0-9a-f]{12}"
 
 STORE = MediaStore()
 FONTS = fonts.available_fonts()
@@ -53,6 +55,77 @@ def zenity(args: list[str]) -> list[str]:
     if r.returncode != 0:
         return []
     return [p for p in r.stdout.strip().split("\n") if p]
+
+
+# ---------------------------------------------------------- project library --
+# Each project lives in DATA/projects/<id>.json as {"project": {...},
+# "path": optional linked .scut file, "updated": epoch seconds}.
+
+def project_file(pid: str) -> str:
+    if not re.fullmatch(PID_RE, pid or ""):
+        raise ValueError("id de proyecto inválido")
+    return os.path.join(PROJECTS, pid + ".json")
+
+
+def write_project(pid: str, doc: dict):
+    p = project_file(pid)
+    doc = {**doc, "id": pid, "updated": time.time()}
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False)
+    os.replace(p + ".tmp", p)
+    return doc
+
+
+def project_summary(doc: dict) -> dict:
+    proj = doc.get("project") or {}
+    main = proj.get("main") or []
+    dur = sum(max(0, (c.get("out") or 0) - (c.get("in") or 0)) for c in main)
+    for a in proj.get("audio") or []:
+        dur = max(dur, (a.get("start") or 0) + max(0, (a.get("out") or 0) - (a.get("in") or 0)))
+    for t in proj.get("texts") or []:
+        dur = max(dur, (t.get("start") or 0) + (t.get("dur") or 0))
+    thumb = next((c.get("mediaId") for c in main
+                  if (proj.get("media") or {}).get(c.get("mediaId"), {}).get("hasVideo")), None)
+    if thumb and not os.path.exists(os.path.join(STORE.folder(thumb), "thumb.jpg")):
+        thumb = None
+    return {"id": doc.get("id"), "name": proj.get("name") or "Proyecto sin título",
+            "updated": doc.get("updated", 0), "duration": dur, "clips": len(main),
+            "media": len(proj.get("media") or {}), "ratio": proj.get("ratio", "16:9"),
+            "thumb": thumb, "path": doc.get("path")}
+
+
+def list_projects() -> list[dict]:
+    out = []
+    for fn in os.listdir(PROJECTS):
+        if not re.fullmatch(PID_RE + r"\.json", fn):
+            continue
+        try:
+            with open(os.path.join(PROJECTS, fn), encoding="utf-8") as f:
+                doc = json.load(f)
+            doc["id"] = fn[:-5]
+            out.append(project_summary(doc))
+        except (OSError, json.JSONDecodeError):
+            continue
+    out.sort(key=lambda d: d["updated"], reverse=True)
+    return out
+
+
+def migrate_autosave():
+    """Older versions kept a single autosave.json; turn it into the first
+    library project so no work is lost."""
+    old = os.path.join(DATA, "autosave.json")
+    if not os.path.exists(old):
+        return
+    try:
+        with open(old, encoding="utf-8") as f:
+            doc = json.load(f)
+        proj = (doc or {}).get("project")
+        if proj and (proj.get("main") or proj.get("audio") or proj.get("texts")
+                     or proj.get("media")):
+            write_project(uuid.uuid4().hex[:12], {"project": proj, "path": doc.get("path")})
+        os.replace(old, old + ".migrated")
+    except (OSError, json.JSONDecodeError):
+        pass
 
 
 # ------------------------------------------------------------- export jobs --
@@ -216,11 +289,14 @@ class Handler(BaseHTTPRequestHandler):
         if m and m.group(1) in JOBS:
             j = {k: v for k, v in JOBS[m.group(1)].items() if k != "proc"}
             return self._json(j)
-        if path == "/api/autosave":
-            p = os.path.join(DATA, "autosave.json")
-            if os.path.exists(p):
-                return self._send_file(p, "application/json")
-            return self._json(None)
+        if path == "/api/projects":
+            return self._json(list_projects())
+        m = re.fullmatch(r"/api/projects/(" + PID_RE + ")", path)
+        if m:
+            p = project_file(m.group(1))
+            if not os.path.exists(p):
+                return self._err("no existe", 404)
+            return self._send_file(p, "application/json")
         return self._err("no encontrado", 404)
 
     # --- POST
@@ -304,12 +380,37 @@ class Handler(BaseHTTPRequestHandler):
                 proc.terminate()
             return self._json({"ok": True})
 
-        if path == "/api/autosave":
-            p = os.path.join(DATA, "autosave.json")
-            with open(p + ".tmp", "w") as f:
-                json.dump(body, f)
-            os.replace(p + ".tmp", p)
-            return self._json({"ok": True})
+        if path == "/api/projects":
+            # create: optional "project"/"path" (e.g. an opened .scut file)
+            pid = uuid.uuid4().hex[:12]
+            doc = write_project(pid, {"project": body.get("project") or {},
+                                      "path": body.get("path")})
+            return self._json({"id": pid, "updated": doc["updated"]})
+        m = re.fullmatch(r"/api/projects/(" + PID_RE + r")(/delete|/duplicate)?", path)
+        if m:
+            pid, action = m.group(1), m.group(2)
+            p = project_file(pid)
+            if action == "/delete":
+                if os.path.exists(p):
+                    os.remove(p)
+                return self._json({"ok": True})
+            if action == "/duplicate":
+                with open(p, encoding="utf-8") as f:
+                    doc = json.load(f)
+                proj = doc.get("project") or {}
+                proj["name"] = (proj.get("name") or "Proyecto") + " (copia)"
+                nid = uuid.uuid4().hex[:12]
+                write_project(nid, {"project": proj, "path": None})
+                return self._json({"id": nid})
+            if "rename" in body:
+                with open(p, encoding="utf-8") as f:
+                    doc = json.load(f)
+                doc.setdefault("project", {})["name"] = str(body["rename"])[:200]
+                write_project(pid, doc)
+                return self._json({"ok": True})
+            doc = write_project(pid, {"project": body.get("project") or {},
+                                      "path": body.get("path")})
+            return self._json({"ok": True, "updated": doc["updated"]})
 
         if path == "/api/project/save":
             p = os.path.abspath(os.path.expanduser(body["path"]))
@@ -332,6 +433,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def start(port: int = 0) -> ThreadingHTTPServer:
+    migrate_autosave()
     ENCODERS.update(export.probe_encoders())
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     srv.daemon_threads = True
