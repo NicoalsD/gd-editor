@@ -34,7 +34,8 @@ Sin eso funciona igual con H.264 y AV1 (exporta con la GPU NVIDIA vía NVENC o, 
 - Textos con fuente, color, contorno, caja, posición (arrastrables en la vista previa) y fades.
 - Fade in / fade out de video (a negro) y de audio.
 - Audio extra (música, voz) en carriles libres.
-- Deshacer/rehacer, autoguardado y proyectos `.scut`.
+- **Hub de proyectos**: al abrir la app ves tus proyectos (miniatura, duración, última edición) y eliges cuál editar, o creas uno nuevo. Renombrar, duplicar y eliminar desde la tarjeta (eliminar no toca los videos originales). "‹ Proyectos" en la barra superior vuelve al hub. Si recargas la pestaña del editor vuelves al mismo proyecto.
+- Deshacer/rehacer y autoguardado por proyecto (en `~/.local/share/simplecut/projects/`). Los archivos `.scut` siguen funcionando: "Guardar" escribe el `.scut` y "Abrir archivo…" lo agrega al hub.
 
 ## Presets de exportación (MP4, H.264 + AAC)
 
