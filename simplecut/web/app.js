@@ -426,10 +426,33 @@ for (const el of [vA, vB, vBlur]) {
     else renderPreview();
   });
 }
-function syncVideo(el, local, playing) {
+// Keep a playing media element locked to the timeline clock. Small drift is
+// absorbed by nudging playbackRate (inaudible/invisible); hard seeks, which
+// stall the element for a moment, only happen for large jumps.
+function nudge(el, target) {
+  const d = el.currentTime - target;
+  if (Math.abs(d) > 0.5) { el.currentTime = target; setRate(el, 1); return; }
+  // hysteresis: start correcting above 40 ms, settle back to 1.0 below 10 ms,
+  // so timer jitter doesn't make the rate (and the pitch) wobble
+  const ad = Math.abs(d);
+  if (ad < 0.01) return setRate(el, 1);
+  if (el.playbackRate === 1 && ad < 0.04) return;
+  setRate(el, d > 0 ? 0.97 : 1.03);
+}
+function setRate(el, r) { if (el.playbackRate !== r) el.playbackRate = r; }
+function startEl(el, target) {
+  if (Math.abs(el.currentTime - target) > 0.04) { try { el.currentTime = target; } catch { /* not ready */ } }
+  setRate(el, 1);
+  el.play().catch(() => {});
+}
+function syncVideo(el, local, playing, cid) {
   if (playing) {
-    if (el.paused) { el.currentTime = local; el.play().catch(() => {}); }
-    else if (Math.abs(el.currentTime - local) > 0.3) el.currentTime = local;
+    // entering another clip of the same file (e.g. after a cut): jump now
+    const jump = cid && el.__cid !== cid;
+    el.__cid = cid;
+    if (el.paused) startEl(el, local);
+    else if (jump && Math.abs(el.currentTime - local) > 0.04) el.currentTime = local;
+    else nudge(el, local);
   } else {
     if (!el.paused) el.pause();
     seekVideo(el, local);
@@ -447,7 +470,7 @@ function renderPreview() {
     if (proxyReady(mid)) {
       shown = videoFor(mid);
       activeV = shown;
-      syncVideo(shown, local, S.playing);
+      syncVideo(shown, local, S.playing, c.id);
       shown.classList.toggle("cover", c.fit === "cover");
       const f = fadeFactor(t - cur.start, clipDur(c), c.vFadeIn, c.vFadeOut);
       shown.style.opacity = f;
@@ -455,8 +478,7 @@ function renderPreview() {
         blurOn = true;
         loadVideo(vBlur, mid);
         vBlur.style.opacity = f;
-        if (S.playing) { if (vBlur.paused || Math.abs(vBlur.currentTime - local) > 0.4) { vBlur.currentTime = local; vBlur.play().catch(() => {}); } }
-        else { if (!vBlur.paused) vBlur.pause(); seekVideo(vBlur, local); }
+        syncVideo(vBlur, local, S.playing, c.id);
       }
       // Preload the next clip's media into the other element.
       const nxt = S.p.main[cur.i + 1];
@@ -481,7 +503,7 @@ function renderPreview() {
   vBlur.classList.toggle("on", blurOn);
   if (!blurOn && !vBlur.paused) vBlur.pause();
   renderTexts();
-  if (S.playing) syncAudio(t);
+  syncAudio(t);
 }
 
 // ----- text overlays
@@ -550,83 +572,170 @@ $("#textLayer").addEventListener("pointerdown", (e) => {
   window.addEventListener("pointerup", up);
 });
 
-// ----- audio engine (Web Audio, one element per track so tracks can be mixed)
+// ----- audio engine (one <audio> per track so tracks can be mixed; all of
+// them routed through Web Audio for >100% gain and a single, known latency)
 let actx = null;
-const asrc = new Map(); // key -> {el, gain}
+const asrc = new Map(); // key -> {el, gain, g}
 function ensureCtx() {
-  if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch { actx = null; } }
+  if (!actx) {
+    try { actx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" }); } catch { actx = null; }
+  }
   if (actx && actx.state === "suspended") actx.resume().catch(() => {});
+  return actx;
+}
+// Browsers only allow starting audio after a user gesture: create the
+// context on the first one so it's already running when Play is pressed.
+for (const ev of ["pointerdown", "keydown"]) window.addEventListener(ev, ensureCtx, { capture: true, passive: true });
+// Seconds between an element producing a sample and it reaching the speakers.
+function audioLatency() {
+  if (!actx || actx.state !== "running") return 0;
+  return clamp((actx.baseLatency || 0) + (actx.outputLatency || 0), 0, 0.4);
 }
 function getSrc(key, url) {
   let s = asrc.get(key);
-  if (s) return s;
-  const el = new Audio();
-  el.preload = "auto";
-  el.src = url;
-  s = { el, gain: null };
-  // Route through Web Audio (allows >100% volume) only when the context is
-  // really running; otherwise fall back to the element's own volume.
-  if (actx && actx.state === "running") {
+  if (!s) {
+    const el = new Audio();
+    el.preload = "auto";
+    el.src = url;
+    s = { el, gain: null, g: -1 };
+    asrc.set(key, s);
+  }
+  if (!s.gain && actx) {
     try {
-      const node = actx.createMediaElementSource(el);
+      const node = actx.createMediaElementSource(s.el);
       s.gain = actx.createGain();
       node.connect(s.gain).connect(actx.destination);
-    } catch { s.gain = null; }
+      s.g = -1;
+    } catch { /* keep element volume */ }
   }
-  asrc.set(key, s);
   return s;
 }
 function setGain(s, g) {
-  if (s.gain && actx.state === "running") s.gain.gain.setTargetAtTime(g, actx.currentTime, 0.015);
-  else if (s.gain) s.gain.gain.value = g;
-  else s.el.volume = clamp(g, 0, 1);
+  if (Math.abs(s.g - g) < 0.002) return; // avoid piling up automation events
+  s.g = g;
+  if (s.gain) {
+    if (actx.state === "running") s.gain.gain.setTargetAtTime(g, actx.currentTime, 0.015);
+    else s.gain.gain.value = g;
+  } else s.el.volume = clamp(g, 0, 1);
 }
-function syncAudio(t) {
+// Audio tracks that should sound at timeline time t (plus clips starting
+// soon, flagged `soon`, so they're buffered and seeked before they're due).
+function audioWanted(t, lookahead = 0) {
   const want = [];
-  const cur = mainAt(t);
-  if (cur) {
-    const c = cur.c, m = M(c.mediaId);
-    if (S.mstat[c.mediaId]?.proxy === "ready") {
-      const local = c.in + (t - cur.start);
-      const f = fadeFactor(t - cur.start, clipDur(c), c.aFadeIn, c.aFadeOut);
-      (m.audio || []).forEach((a, s) => {
-        const cfg = (c.audio || [])[s] || { volume: 1 };
-        want.push({ key: `m:${c.mediaId}:${s}`, url: `/cache/${c.mediaId}/a${a.index}.webm`, local, g: cfg.muted ? 0 : cfg.volume * f });
-      });
-    }
+  const L = mainLayout();
+  for (const r of L) {
+    if (!(t < r.end && t + lookahead >= r.start)) continue;
+    const c = r.c, m = M(c.mediaId);
+    if (!m || S.mstat[c.mediaId]?.proxy !== "ready") continue;
+    const soon = t < r.start;
+    const lt = soon ? r.start : t;
+    const local = c.in + (lt - r.start);
+    const f = fadeFactor(lt - r.start, clipDur(c), c.aFadeIn, c.aFadeOut);
+    (m.audio || []).forEach((a, s) => {
+      const cfg = (c.audio || [])[s] || { volume: 1 };
+      // keyed per media+track: consecutive pieces of a split clip reuse it
+      want.push({ key: `m:${c.mediaId}:${s}`, cid: c.id, url: `/cache/${c.mediaId}/a${a.index}.webm`, local, soon, g: cfg.muted ? 0 : cfg.volume * f });
+    });
   }
   for (const a of S.p.audio) {
-    if (t < a.start || t >= a.start + clipDur(a) || S.mstat[a.mediaId]?.proxy !== "ready") continue;
-    const local = a.in + (t - a.start);
-    const f = fadeFactor(t - a.start, clipDur(a), a.aFadeIn, a.aFadeOut);
-    want.push({ key: `a:${a.id}`, url: `/cache/${a.mediaId}/a${a.stream || 0}.webm`, local, g: a.muted ? 0 : a.volume * f });
+    const end = a.start + clipDur(a);
+    if (!(t < end && t + lookahead >= a.start) || S.mstat[a.mediaId]?.proxy !== "ready") continue;
+    const soon = t < a.start;
+    const lt = soon ? a.start : t;
+    const f = fadeFactor(lt - a.start, clipDur(a), a.aFadeIn, a.aFadeOut);
+    want.push({ key: `a:${a.id}`, cid: a.id, url: `/cache/${a.mediaId}/a${a.stream || 0}.webm`, local: a.in + (lt - a.start), soon, g: a.muted ? 0 : a.volume * f });
   }
+  // a playing entry wins over a "soon" one with the same key
+  const by = new Map();
+  for (const w of want) if (!by.has(w.key) || by.get(w.key).soon) by.set(w.key, w);
+  return [...by.values()];
+}
+function syncAudio(t) {
+  const lat = audioLatency();
   const keys = new Set();
-  for (const w of want) {
-    keys.add(w.key);
+  for (const w of audioWanted(t, S.playing ? 2.5 : 0)) {
     const s = getSrc(w.key, w.url);
+    keys.add(w.key);
+    if (w.soon || !S.playing) {
+      // not sounding yet: park it at its start point so it starts instantly
+      if (!s.el.paused && !w.soon) s.el.pause();
+      if (s.el.paused) park(s.el, w.local + lat);
+      continue;
+    }
     setGain(s, w.g);
-    if (s.el.paused) { try { s.el.currentTime = w.local; } catch { /* not ready */ } s.el.play().catch(() => {}); }
-    else if (Math.abs(s.el.currentTime - w.local) > 0.15) s.el.currentTime = w.local;
+    // audio is pushed ahead by the output latency so it's heard in sync
+    const target = w.local + lat;
+    const jump = s.cid !== w.cid;
+    s.cid = w.cid;
+    if (s.el.paused) startEl(s.el, target);
+    else if (jump && Math.abs(s.el.currentTime - target) > 0.04) s.el.currentTime = target;
+    else nudge(s.el, target);
   }
   for (const [k, s] of asrc) if (!keys.has(k) && !s.el.paused) s.el.pause();
 }
-function stopAudio() { for (const s of asrc.values()) if (!s.el.paused) s.el.pause(); }
+// Seek a paused element to `t`, deferring until its metadata is loaded.
+function park(el, t) {
+  el.__park = t;
+  if (el.readyState < 1) {
+    if (!el.__parkHook) { el.__parkHook = true; el.addEventListener("loadedmetadata", () => { if (el.paused && el.__park != null) park(el, el.__park); }); }
+    return;
+  }
+  if (Math.abs(el.currentTime - t) > 0.04) { try { el.currentTime = t; } catch { /* */ } }
+}
+function stopAudio() { for (const s of asrc.values()) { if (!s.el.paused) s.el.pause(); setRate(s.el, 1); } }
+function dropAudio() {
+  for (const s of asrc.values()) {
+    s.el.pause(); s.el.removeAttribute("src"); s.el.load();
+    try { s.gain?.disconnect(); } catch { /* */ }
+  }
+  asrc.clear();
+}
+// Resolve once el can play from its current position (or after `ms`).
+function whenReady(el, ms) {
+  if (el.readyState >= 3 && !el.seeking) return Promise.resolve();
+  return new Promise((res) => {
+    const done = () => { clearTimeout(to); el.removeEventListener("canplay", ok); el.removeEventListener("seeked", ok); res(); };
+    const ok = () => { if (el.readyState >= 3 && !el.seeking) done(); };
+    const to = setTimeout(done, ms);
+    el.addEventListener("canplay", ok); el.addEventListener("seeked", ok);
+  });
+}
 
 // ----- transport
-function play() {
-  if (S.playing) return pause();
+let playToken = 0;
+async function play() {
+  if (S.playing || S.prerolling) return pause();
   ensureCtx();
+  if (actx && actx.state !== "running") await actx.resume().catch(() => {});
   if (S.t >= totalDur() - 0.01) S.t = 0;
+  // Pre-roll: seek every element that must sound/show at S.t and wait until
+  // they can actually play, so nothing starts late relative to the clock.
+  const token = ++playToken;
+  S.prerolling = true;
+  $("#btnPlay").textContent = "❚❚";
+  renderPreview(); // parks audio + seeks video at S.t (deferred until metadata)
+  const els = audioWanted(S.t).map((w) => asrc.get(w.key)?.el).filter(Boolean);
+  const cur = mainAt(S.t);
+  if (cur && proxyReady(cur.c.mediaId)) els.push(videoFor(cur.c.mediaId));
+  if (cur?.c.fit === "blur") els.push(vBlur);
+  const t0 = performance.now();
+  await Promise.all(els.map((el) => whenReady(el, 1500)));
+  // a seek requested on metadata may have started after the first check
+  await Promise.all(els.map((el) => whenReady(el, Math.max(200, 1500 - (performance.now() - t0)))));
+  if (token !== playToken) return; // paused or seeked meanwhile
+  S.prerolling = false;
   S.playing = true;
   S.clock = { t0: S.t, p0: performance.now() };
   updateTransport();
+  renderPreview(); // starts every element at the same instant
   requestAnimationFrame(tick);
 }
 function pause() {
+  playToken++;
+  S.prerolling = false;
   S.playing = false;
   stopAudio();
-  for (const el of [vA, vB, vBlur]) el.pause();
+  for (const el of [vA, vB, vBlur]) { el.pause(); setRate(el, 1); }
   updateTransport();
   renderPreview();
 }
@@ -646,6 +755,7 @@ function tick(now) {
   requestAnimationFrame(tick);
 }
 function seek(t) {
+  if (S.prerolling) pause();
   S.t = clamp(t, 0, Math.max(totalDur(), 0));
   if (S.playing) S.clock = { t0: S.t, p0: performance.now() };
   updatePlayhead();
