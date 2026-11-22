@@ -41,6 +41,7 @@ const S = {
   t: 0, playing: false, clock: null,
   pps: 30, undo: [], redo: [], lastKey: null, lastKeyT: 0,
   projectPath: null, exportJob: null, preset: "whatsapp",
+  pid: null, // id of the open project in the library (null = hub)
 };
 
 // ---------------------------------------------------------- model helpers --
@@ -103,10 +104,20 @@ function afterLoad(full = true) {
   changed();
 }
 let autosaveT = null;
+function saveNow() {
+  clearTimeout(autosaveT); autosaveT = null;
+  if (!S.pid) return Promise.resolve();
+  return api.post("/api/projects/" + S.pid, { project: S.p, path: S.projectPath }).catch(() => {});
+}
 function scheduleAutosave() {
   clearTimeout(autosaveT);
-  autosaveT = setTimeout(() => api.post("/api/autosave", { project: S.p, path: S.projectPath }).catch(() => {}), 800);
+  if (S.pid) autosaveT = setTimeout(saveNow, 800);
 }
+window.addEventListener("pagehide", () => {
+  // last-chance save when the tab closes (fetch keepalive survives unload)
+  if (!autosaveT || !S.pid) return;
+  fetch("/api/projects/" + S.pid, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", "X-SimpleCut": "1" }, body: JSON.stringify({ project: S.p, path: S.projectPath }) }).catch(() => {});
+});
 
 // ----------------------------------------------------------------- media ---
 async function importPaths(paths) {
@@ -1314,23 +1325,141 @@ async function saveProject(as = false) {
   scheduleAutosave();
   toast("Proyecto guardado");
 }
+// Opens a .scut file: it becomes a library project linked to that file.
 async function openProject() {
   const r = await api.post("/api/pick", { kind: "project_open" });
   if (!r.paths[0]) return;
   const p = await api.post("/api/project/load", { path: r.paths[0] });
-  await loadProject(p, r.paths[0]);
+  const { id } = await api.post("/api/projects", { project: p, path: r.paths[0] });
+  await openLibraryProject(id);
   toast("Proyecto abierto");
 }
+// Drop everything tied to the previous project: media elements, caches,
+// history. Otherwise videos and undo steps leak between projects.
+function resetClientState() {
+  if (S.playing) pause();
+  S.playing = false;
+  S.undo = []; S.redo = []; S.lastKey = null;
+  S.sel = null; S.t = 0;
+  S.mstat = {}; S.peaks = {};
+  waveCache.clear();
+  dropAudio();
+  for (const v of [vA, vB, vBlur]) { v.__mid = null; v.__url = null; v.pause(); v.removeAttribute("src"); v.load(); }
+  for (const el of textEls.values()) el.remove();
+  textEls.clear();
+  const out = $("#outPath"); out.value = ""; delete out.dataset.touched;
+  $("#tlScroll").scrollLeft = 0;
+}
 async function loadProject(p, path) {
-  commit();
+  resetClientState();
   S.p = Object.assign(newProject(), p);
   S.projectPath = path || null;
-  S.sel = null;
   const paths = Object.values(S.p.media).map((m) => m.path);
   try { await importPaths(paths); } catch (e) { toast(e.message); }
   stageLayout();
   afterLoad(true);
 }
+
+// ------------------------------------------------------------------- hub ---
+const hubEl = $("#hub");
+function setHash(pid) {
+  const h = pid ? "#p=" + pid : "";
+  if (location.hash !== h) history.replaceState(null, "", location.pathname + h);
+}
+async function openLibraryProject(pid) {
+  await saveNow();
+  const doc = await api.get("/api/projects/" + pid);
+  S.pid = null; // don't autosave while loading
+  await loadProject(doc.project || {}, doc.path);
+  S.pid = pid;
+  setHash(pid);
+  hubEl.classList.add("hidden");
+  document.title = (S.p.name || "Proyecto") + " · SimpleCut";
+  stageLayout(); renderAll();
+}
+async function newLibraryProject() {
+  await saveNow();
+  const { id } = await api.post("/api/projects", { project: newProject() });
+  await openLibraryProject(id);
+  $("#projName").focus(); $("#projName").select();
+}
+async function showHub() {
+  await saveNow();
+  resetClientState();
+  S.p = newProject(); S.pid = null; S.projectPath = null;
+  setHash(null);
+  document.title = "SimpleCut";
+  hubEl.classList.remove("hidden");
+  renderHub();
+}
+const relFmt = new Intl.RelativeTimeFormat("es", { numeric: "auto" });
+function ago(ts) {
+  const d = (ts * 1000 - Date.now()) / 1000;
+  const units = [["year", 31536000], ["month", 2592000], ["week", 604800], ["day", 86400], ["hour", 3600], ["minute", 60]];
+  for (const [u, s] of units) if (Math.abs(d) >= s) return relFmt.format(Math.round(d / s), u);
+  return "hace un momento";
+}
+async function renderHub() {
+  const grid = $("#hubGrid");
+  let list = [];
+  try { list = await api.get("/api/projects"); } catch (e) { toast(e.message); }
+  grid.innerHTML = `<button class="pcard new" data-new><span class="plus">＋</span>Nuevo proyecto</button>` +
+    list.map((p) => `<div class="pcard" tabindex="0" role="button" data-pid="${p.id}" title="${esc(p.path || p.name)}">
+      <div class="pthumb" ${p.thumb ? `style="background-image:url('/cache/${p.thumb}/thumb.jpg')"` : ""}>${p.thumb ? "" : "✂"}
+        ${p.duration > 0 ? `<span class="pdur">${fmt(p.duration, false)}</span>` : ""}</div>
+      <div class="pmenu">
+        <button data-act="rename" title="Renombrar">Renombrar</button>
+        <button data-act="dup" title="Duplicar">Duplicar</button>
+        <button data-act="del" title="Eliminar">Eliminar</button>
+      </div>
+      <div class="pinfo"><div class="pname">${esc(p.name)}</div>
+      <div class="psub">${ago(p.updated)} · ${p.clips} ${p.clips === 1 ? "clip" : "clips"} · ${p.ratio}</div></div>
+    </div>`).join("") +
+    (list.length ? "" : `<p class="hub-empty">Aún no tienes proyectos. Crea uno para empezar a editar.</p>`);
+}
+$("#hubGrid").addEventListener("click", async (e) => {
+  if (e.target.closest("[data-new]")) return newLibraryProject().catch((er) => toast(er.message));
+  const card = e.target.closest(".pcard[data-pid]");
+  if (!card || e.target.closest(".pname-edit")) return;
+  const pid = card.dataset.pid, act = e.target.closest("[data-act]")?.dataset.act;
+  try {
+    if (act === "del") {
+      const b = e.target.closest("button");
+      if (!b.classList.contains("confirm")) {
+        b.classList.add("confirm"); b.textContent = "¿Eliminar?";
+        setTimeout(() => { if (b.isConnected) { b.classList.remove("confirm"); b.textContent = "Eliminar"; } }, 3000);
+        return;
+      }
+      await api.post(`/api/projects/${pid}/delete`);
+      toast("Proyecto eliminado (los videos originales no se tocan)");
+      return renderHub();
+    }
+    if (act === "dup") { await api.post(`/api/projects/${pid}/duplicate`); return renderHub(); }
+    if (act === "rename") {
+      const nameEl = $(".pname", card);
+      const inp = document.createElement("input");
+      inp.className = "pname-edit"; inp.value = nameEl.textContent; inp.spellcheck = false;
+      nameEl.replaceWith(inp); inp.focus(); inp.select();
+      let done = false;
+      const finish = async (ok) => {
+        if (done) return; done = true;
+        if (ok && inp.value.trim()) await api.post(`/api/projects/${pid}`, { rename: inp.value.trim() }).catch((er) => toast(er.message));
+        renderHub();
+      };
+      inp.addEventListener("keydown", (ev) => { ev.stopPropagation(); if (ev.key === "Enter") finish(true); if (ev.key === "Escape") finish(false); });
+      inp.addEventListener("blur", () => finish(true));
+      return;
+    }
+    await openLibraryProject(pid);
+  } catch (er) { toast(er.message, 5000); }
+});
+$("#hubGrid").addEventListener("keydown", (e) => {
+  const card = e.target.closest(".pcard[data-pid]");
+  if (card && e.target === card && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openLibraryProject(card.dataset.pid).catch((er) => toast(er.message)); }
+});
+$("#hubNew").addEventListener("click", () => newLibraryProject().catch((e) => toast(e.message)));
+$("#hubOpenScut").addEventListener("click", () => openProject().catch((e) => toast(e.message)));
+$("#btnHub").addEventListener("click", () => showHub().catch((e) => toast(e.message)));
 
 // ------------------------------------------------------------- wiring ------
 $$(".tab").forEach((b) => b.addEventListener("click", () => {
@@ -1358,21 +1487,19 @@ $("#btnRedo").addEventListener("click", redo);
 $("#btnExport").addEventListener("click", openExport);
 $("#btnSave").addEventListener("click", () => saveProject().catch((e) => toast(e.message)));
 $("#btnOpen").addEventListener("click", () => openProject().catch((e) => toast(e.message)));
-$("#btnNew").addEventListener("click", () => {
-  commit();
-  const media = S.p.media;
-  S.p = newProject(); S.p.media = media; // keep imported media handy
-  S.projectPath = null; S.sel = null;
-  afterLoad(true); stageLayout();
-  toast("Proyecto nuevo (Ctrl+Z para volver)");
-});
+$("#btnNew").addEventListener("click", () => newLibraryProject().catch((e) => toast(e.message)));
 $$("#ratioSel button").forEach((b) => b.addEventListener("click", () => setRatio(b.dataset.ratio)));
-$("#projName").addEventListener("change", (e) => { commit(); S.p.name = e.target.value.trim() || "Proyecto sin título"; scheduleAutosave(); });
+$("#projName").addEventListener("change", (e) => {
+  commit(); S.p.name = e.target.value.trim() || "Proyecto sin título";
+  document.title = S.p.name + " · SimpleCut";
+  scheduleAutosave();
+});
 
 document.addEventListener("keydown", (e) => {
   const tag = (e.target.tagName || "").toLowerCase();
   const typing = tag === "textarea" || (tag === "input" && !["range", "checkbox"].includes(e.target.type)) || tag === "select";
   const ctrl = e.ctrlKey || e.metaKey;
+  if (!hubEl.classList.contains("hidden")) return; // hub has its own controls
   if (ctrl && e.key.toLowerCase() === "s") { e.preventDefault(); saveProject(e.shiftKey).catch((er) => toast(er.message)); return; }
   if (ctrl && e.key.toLowerCase() === "o") { e.preventDefault(); openProject().catch((er) => toast(er.message)); return; }
   if (ctrl && e.key.toLowerCase() === "e") { e.preventDefault(); openExport(); return; }
@@ -1421,13 +1548,13 @@ document.addEventListener("visibilitychange", ping);
   }
   if (warn.length) { $("#warn").innerHTML = warn.join(" "); $("#warn").classList.remove("hidden"); }
   S.pps = zoomToPps(+$("#zoom").value);
-  try {
-    const auto = await api.get("/api/autosave");
-    if (auto && auto.project && (auto.project.main?.length || auto.project.audio?.length || auto.project.texts?.length || Object.keys(auto.project.media || {}).length)) {
-      await loadProject(auto.project, auto.path);
-      S.undo = []; S.redo = [];
-    }
-  } catch { /* ignore */ }
   stageLayout();
   renderAll();
+  // Launching the app always lands on the hub; a reload of an editor tab
+  // (#p=<id> in the URL) returns to that same project.
+  const pid = (location.hash.match(/^#p=([0-9a-f]{12})$/) || [])[1];
+  if (pid) {
+    try { await openLibraryProject(pid); return; } catch { /* deleted: fall back to the hub */ }
+  }
+  await showHub();
 })();

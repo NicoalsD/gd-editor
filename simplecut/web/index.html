@@ -8,7 +8,7 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="logo">✂</span> SimpleCut</div>
+  <button class="brand brand-btn" id="btnHub" title="Volver a Proyectos"><span class="logo">✂</span> SimpleCut <span class="back">‹ Proyectos</span></button>
   <input id="projName" class="proj-name" value="Proyecto sin título" spellcheck="false" aria-label="Nombre del proyecto">
   <div class="top-actions">
     <button class="ghost" id="btnNew" title="Proyecto nuevo">Nuevo</button>
@@ -125,6 +125,20 @@
     </div>
   </form>
 </dialog>
+
+<section id="hub" class="hub" aria-label="Proyectos">
+  <header class="hub-top">
+    <div class="brand"><span class="logo">✂</span> SimpleCut</div>
+    <div class="hub-actions">
+      <button class="ghost" id="hubOpenScut" title="Abrir un archivo .scut">Abrir archivo…</button>
+      <button class="primary" id="hubNew">＋ Nuevo proyecto</button>
+    </div>
+  </header>
+  <div class="hub-body">
+    <h1>Proyectos</h1>
+    <div id="hubGrid" class="hub-grid"></div>
+  </div>
+</section>
 
 <div id="toast" class="toast"></div>
 <script src="/static/app.js"></script>
