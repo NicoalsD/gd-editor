@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SimpleCut</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="logo">✂</span> SimpleCut</div>
+  <input id="projName" class="proj-name" value="Proyecto sin título" spellcheck="false" aria-label="Nombre del proyecto">
+  <div class="top-actions">
+    <button class="ghost" id="btnNew" title="Proyecto nuevo">Nuevo</button>
+    <button class="ghost" id="btnOpen" title="Abrir proyecto (Ctrl+O)">Abrir</button>
+    <button class="ghost" id="btnSave" title="Guardar proyecto (Ctrl+S)">Guardar</button>
+    <span class="sep"></span>
+    <button class="icon" id="btnUndo" title="Deshacer (Ctrl+Z)">↶</button>
+    <button class="icon" id="btnRedo" title="Rehacer (Ctrl+Shift+Z)">↷</button>
+    <span class="sep"></span>
+    <button class="primary" id="btnExport">⤓ Exportar</button>
+  </div>
+</header>
+
+<div id="warn" class="warn hidden"></div>
+
+<main class="workspace">
+  <aside class="panel left">
+    <nav class="tabs">
+      <button class="tab active" data-tab="media">Medios</button>
+      <button class="tab" data-tab="text">Texto</button>
+    </nav>
+    <section class="tabpane" id="tab-media">
+      <button class="import-btn" id="btnImport">＋ Importar videos o audio</button>
+      <p class="hint">MP4, MKV (con varias pistas de audio), MOV, WebM, MP3, WAV…<br>Doble clic o arrastra al timeline.</p>
+      <div id="mediaList" class="media-list"></div>
+    </section>
+    <section class="tabpane hidden" id="tab-text">
+      <p class="hint">Se agrega en la posición del cursor del timeline.</p>
+      <div class="text-presets">
+        <button class="tp" data-preset="title"><span style="font-size:22px">Título</span></button>
+        <button class="tp" data-preset="subtitle"><span>Subtítulo</span></button>
+        <button class="tp" data-preset="box"><span class="tp-box">Etiqueta</span></button>
+        <button class="tp" data-preset="yellow"><span style="color:#ffd400">Destacado</span></button>
+      </div>
+    </section>
+  </aside>
+
+  <section class="center">
+    <div class="stage-wrap" id="stageWrap">
+      <div class="stage" id="stage">
+        <video id="vBlur" class="layer blur" muted playsinline preload="auto"></video>
+        <video id="vA" class="layer" muted playsinline preload="auto"></video>
+        <video id="vB" class="layer" muted playsinline preload="auto"></video>
+        <div id="textLayer" class="layer text-layer"></div>
+        <div id="stageMsg" class="stage-msg"></div>
+      </div>
+    </div>
+    <div class="transport">
+      <span class="tc" id="tcCur">00:00.00</span>
+      <div class="transport-mid">
+        <button class="icon" id="btnStart" title="Ir al inicio (Inicio)">⏮</button>
+        <button class="icon play" id="btnPlay" title="Reproducir / pausar (Espacio)">▶</button>
+        <button class="icon" id="btnEnd" title="Ir al final (Fin)">⏭</button>
+      </div>
+      <div class="ratio" id="ratioSel" title="Formato del lienzo">
+        <button data-ratio="16:9">16:9</button>
+        <button data-ratio="9:16">9:16</button>
+        <button data-ratio="1:1">1:1</button>
+        <button data-ratio="4:5">4:5</button>
+      </div>
+      <span class="tc dim" id="tcTotal">00:00.00</span>
+    </div>
+  </section>
+
+  <aside class="panel right" id="inspector"></aside>
+</main>
+
+<section class="timeline-area">
+  <div class="tl-toolbar">
+    <button class="tool" id="btnSplit" title="Dividir en el cursor (S)">✂ Dividir</button>
+    <button class="tool" id="btnDelete" title="Eliminar selección (Supr)">🗑 Eliminar</button>
+    <button class="tool" id="btnFadeIn" title="Fundido de entrada en el clip seleccionado">◢ Fade in</button>
+    <button class="tool" id="btnFadeOut" title="Fundido de salida en el clip seleccionado">◣ Fade out</button>
+    <button class="tool" id="btnAddText" title="Agregar texto (T)">T Texto</button>
+    <span class="flex"></span>
+    <label class="snap"><input type="checkbox" id="snapChk" checked> Imán</label>
+    <span class="zoom-l">－</span>
+    <input type="range" id="zoom" min="0" max="100" value="40" title="Zoom del timeline">
+    <span class="zoom-l">＋</span>
+  </div>
+  <div class="tl-body">
+    <div class="tl-heads" id="tlHeads"></div>
+    <div class="tl-scroll" id="tlScroll">
+      <div class="tl-content" id="tlContent">
+        <div class="ruler" id="ruler"></div>
+        <div id="lanes"></div>
+        <div class="playhead" id="playhead"><div class="ph-knob"></div></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<dialog id="exportDlg" class="dlg">
+  <form method="dialog" id="exportForm">
+    <h2>Exportar a MP4</h2>
+    <div class="presets" id="presetList"></div>
+    <div class="row" id="targetRow">
+      <label>Tamaño máximo <input type="number" id="targetMb" value="16" min="1" max="2000" step="1"> MB</label>
+    </div>
+    <div class="row">
+      <label class="chk"><input type="checkbox" id="sepAudio"> Mantener cada pista de audio por separado en el MP4 (en lugar de mezclarlas)</label>
+    </div>
+    <div class="row out-row">
+      <input id="outPath" spellcheck="false">
+      <button type="button" class="ghost" id="btnPickOut">Cambiar…</button>
+    </div>
+    <div class="exp-info" id="expInfo"></div>
+    <div class="progress hidden" id="expProgress"><div class="bar" id="expBar"></div><span id="expPct"></span></div>
+    <pre class="exp-err hidden" id="expErr"></pre>
+    <div class="dlg-actions">
+      <button type="button" class="ghost" id="btnExpClose">Cerrar</button>
+      <button type="button" class="ghost hidden" id="btnReveal">Abrir carpeta</button>
+      <button type="button" class="primary" id="btnExpGo">Exportar</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

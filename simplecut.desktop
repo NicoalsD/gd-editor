@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SimpleCut
+Comment=Editor de video sencillo
+Exec=/home/nicolasdiaz/Projects/video-editor/run.sh
+Icon=video-x-generic
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+StartupWMClass=dev.simplecut.Editor

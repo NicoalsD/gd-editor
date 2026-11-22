@@ -1,0 +1,23 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          "simplecut/web/index.html"
+        ],
+        "createdAt": "2026-11-12T04:58:45.928Z",
+        "reason": "Claude: false positive - only inline color is #ffd400 on --panel-2 #23252a (~12:1); hook can't resolve CSS vars from app.css"
+      },
+      {
+        "rule": "overused-font",
+        "value": "montserrat",
+        "createdAt": "2026-11-12T04:59:17.618Z",
+        "reason": "Claude: intentional - text-preset buttons preview the actual overlay font burned into exported video (Montserrat ExtraBold is the system font used by drawtext), not UI chrome"
+      }
+    ]
+  }
+}
