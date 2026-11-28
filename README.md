@@ -49,7 +49,9 @@ Pantalla al estilo CapCut: barra lateral con el uso de la biblioteca, una tarjet
 
 - Importa MP4, MKV, MOV, WebM y audio. **Cada pista de audio** de un clip (juego y micrófono de NVIDIA u OBS) es un carril propio, con volumen, silencio y fades.
 - Timeline magnético: dividir (`S`), **`Q` corta todo lo que está antes del cursor y `W` todo lo que está después** (como CapCut), recortar arrastrando los bordes, reordenar, eliminar (`Supr`). La rueda del ratón desplaza el timeline en horizontal; `Ctrl+rueda` hace zoom.
-- Lienzo 16:9, 9:16, 1:1, 4:5. Encuadre por clip: *Ajustar*, *Rellenar* o *Desenfoque* (el juego completo sobre un fondo desenfocado, ideal para Shorts).
+- **Shorts en un paso**: en el inicio eliges *Short 9:16* o *Video 16:9* (se recuerda). Cualquier proyecto nuevo, sea vacío, desde el último clip o desde una tarjeta, ya nace en ese formato. Un clip horizontal en un lienzo vertical usa *Desenfoque* automáticamente, y al exportar se preselecciona el preset Reels/TikTok/Shorts.
+- Lienzo 16:9, 9:16, 1:1, 4:5. Al cambiar de horizontal a vertical, o al revés, el encuadre de los clips horizontales se ajusta solo. Encuadre por clip: *Ajustar*, *Rellenar* o *Desenfoque*.
+- **Zoom y posición por clip**: la rueda sobre la vista previa acerca y alejar, y arrastrar mueve el video. También hay deslizadores *Zoom*, *Horizontal* y *Vertical* y el botón *Centrar*. La exportación usa exactamente el mismo encuadre.
 - Textos con fuente, color, contorno, caja, posición y fades.
 - Deshacer y rehacer, y autoguardado. `Ctrl+Shift+H` vuelve al inicio.
 

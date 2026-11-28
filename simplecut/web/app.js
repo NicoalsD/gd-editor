@@ -199,10 +199,19 @@ setInterval(async () => {
   }
 }, 700);
 
+const isVertical = () => S.p.canvas.h > S.p.canvas.w;
+const isLandscape = (m) => !!m && m.width > m.height;
+// A landscape clip on a vertical canvas looks best whole over a blurred copy
+// of itself (Shorts style); everywhere else the clip just fits.
+const defaultFit = (m) => (isVertical() && isLandscape(m) ? "blur" : "contain");
 function autoCanvas(m) {
-  if (!S.p.ratioAuto || !m.hasVideo || S.p.main.length) return;
-  const r = m.width >= m.height * 1.2 ? "16:9" : m.height >= m.width * 1.2 ? "9:16" : "1:1";
-  setRatio(r, false);
+  if (!m.hasVideo || S.p.main.length) return;
+  // The format may be fixed (Short/Video chosen on the hub), but the frame
+  // rate always follows the first clip: GD captures are 60 fps.
+  if (S.p.ratioAuto) {
+    const r = m.width >= m.height * 1.2 ? "16:9" : m.height >= m.width * 1.2 ? "9:16" : "1:1";
+    setRatio(r, false);
+  }
   const fps = [24, 25, 30, 50, 60].reduce((a, b) => (Math.abs(b - m.fps) < Math.abs(a - m.fps) ? b : a), 30);
   S.p.fps = fps;
 }
@@ -212,7 +221,7 @@ function addMediaToTimeline(mid, opts = {}) {
   commit();
   if (m.hasVideo && opts.lane !== "aud") {
     autoCanvas(m);
-    const c = { id: uid(), mediaId: mid, in: 0, out: m.duration, fit: "contain", vFadeIn: 0, vFadeOut: 0, aFadeIn: 0, aFadeOut: 0, audio: (m.audio || []).map(() => ({ volume: 1, muted: false })) };
+    const c = { id: uid(), mediaId: mid, in: 0, out: m.duration, fit: defaultFit(m), vFadeIn: 0, vFadeOut: 0, aFadeIn: 0, aFadeOut: 0, audio: (m.audio || []).map(() => ({ volume: 1, muted: false })) };
     const idx = opts.index ?? S.p.main.length;
     S.p.main.splice(idx, 0, c);
     S.sel = { kind: "main", id: c.id };
@@ -390,6 +399,7 @@ function renderTimelineNow() {
     html += `</div>`;
   }
   $("#lanes").innerHTML = html;
+  $("#playhead").style.height = 26 + L.reduce((a, l) => a + l.h, 0) + "px";
   for (const [wid, mid, s, tin, tout, vol] of waves) {
     const cv = document.getElementById("w" + wid);
     if (cv) drawWave(cv, mid, s, tin, tout, vol);
@@ -512,6 +522,15 @@ function syncVideo(el, local, playing, cid) {
     seekVideo(el, local);
   }
 }
+// Zoom / position of a clip inside the canvas. Same maths as
+// export._framed_chain: picture = fitted size x zoom, centred, then moved
+// by panX/panY canvas widths/heights (-1..1, 0 = centred). Free like
+// CapCut: the picture can leave the canvas; whatever is outside is cropped.
+function frameTransform(c, m) {
+  if (!m?.width || ((c.zoom || 1) === 1 && !c.panX && !c.panY)) return "";
+  // translate() percentages are of the element, which is the whole stage
+  return `translate(${((c.panX || 0) * 100).toFixed(3)}%, ${((c.panY || 0) * 100).toFixed(3)}%) scale(${c.zoom || 1})`;
+}
 function renderPreview() {
   const t = S.t;
   const cur = mainAt(t);
@@ -526,6 +545,8 @@ function renderPreview() {
       activeV = shown;
       syncVideo(shown, local, S.playing, c.id);
       shown.classList.toggle("cover", c.fit === "cover");
+      const tf = frameTransform(c, M(mid));
+      if (shown.__tf !== tf) { shown.__tf = tf; shown.style.transform = tf; }
       const f = fadeFactor(t - cur.start, clipDur(c), c.vFadeIn, c.vFadeOut);
       shown.style.opacity = f;
       if (c.fit === "blur") {
@@ -603,6 +624,54 @@ function hexA(hex, a) {
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
 }
 // drag text on the preview to move it
+function clipUnderPlayhead() {
+  const r = mainAt(S.t);
+  const m = r && M(r.c.mediaId);
+  return r && m?.hasVideo ? { c: r.c, m } : null;
+}
+$("#stage").addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || e.target.closest(".tov")) return;
+  const hit = clipUnderPlayhead();
+  if (!hit) return;
+  const { c, m } = hit;
+  if (S.playing) pause();
+  S.sel = { kind: "main", id: c.id };
+  renderInspector(); renderTimeline();
+  const rect = $("#stage").getBoundingClientRect();
+  const x0 = e.clientX, y0 = e.clientY, p0x = c.panX || 0, p0y = c.panY || 0;
+  let moved = false;
+  $("#stage").setPointerCapture(e.pointerId);
+  const move = (ev) => {
+    const dx = ev.clientX - x0, dy = ev.clientY - y0;
+    if (!moved && Math.hypot(dx, dy) < 3) return;
+    if (!moved) { commit(); moved = true; }
+    // the picture follows the pointer 1:1 (pan is in canvas sizes)
+    c.panX = clamp(p0x + dx / rect.width, -1, 1);
+    c.panY = clamp(p0y + dy / rect.height, -1, 1);
+    renderPreview();
+  };
+  const up = () => {
+    $("#stage").removeEventListener("pointermove", move);
+    $("#stage").removeEventListener("pointerup", up);
+    $("#stage").removeEventListener("pointercancel", up);
+    if (moved) { renderInspector(); scheduleAutosave(); }
+  };
+  $("#stage").addEventListener("pointermove", move);
+  $("#stage").addEventListener("pointerup", up);
+  $("#stage").addEventListener("pointercancel", up);
+});
+$("#stage").addEventListener("wheel", (e) => {
+  const hit = clipUnderPlayhead();
+  if (!hit) return;
+  e.preventDefault();
+  const { c } = hit;
+  commit("zoom:" + c.id);
+  // proportional to the wheel travel, so a fast spin zooms further
+  const dy = e.deltaY * (e.deltaMode === 1 ? 33 : 1);
+  c.zoom = clamp(Math.round((c.zoom || 1) * Math.exp(-dy * 0.0015) * 100) / 100, 1, 3);
+  S.sel = { kind: "main", id: c.id };
+  renderPreview(); renderInspector(); renderTimeline(); scheduleAutosave();
+}, { passive: false });
 $("#textLayer").addEventListener("pointerdown", (e) => {
   const el = e.target.closest(".tov");
   if (!el) return;
@@ -940,9 +1009,20 @@ function addText(preset = "subtitle") {
 }
 function setRatio(r, doCommit = true) {
   if (doCommit) { commit(); S.p.ratioAuto = false; }
+  const wasVertical = isVertical();
   S.p.ratio = r;
   const [w, h] = RATIOS[r];
   S.p.canvas = { w, h };
+  // Switching orientation re-picks the framing of landscape clips that still
+  // use the default one, so 16:9 -> 9:16 gives a ready Short in one click.
+  if (isVertical() !== wasVertical) {
+    for (const c of S.p.main) {
+      const m = M(c.mediaId);
+      if (!isLandscape(m)) continue;
+      if (isVertical() && c.fit === "contain") c.fit = "blur";
+      else if (!isVertical() && c.fit === "blur") c.fit = "contain";
+    }
+  }
   stageLayout();
   if (doCommit) changed();
 }
@@ -1209,6 +1289,10 @@ function renderInspector() {
         <button data-v="contain" class="${it.fit === "contain" ? "active" : ""}" title="Todo el video visible, barras negras">Ajustar</button>
         <button data-v="cover" class="${it.fit === "cover" ? "active" : ""}" title="Llena el lienzo recortando bordes">Rellenar</button>
         <button data-v="blur" class="${it.fit === "blur" ? "active" : ""}" title="Video completo sobre fondo desenfocado">Desenfoque</button></div></div>
+      ${slider("Zoom", "zoom", it.zoom || 1, 1, 3, 0.01, pct)}
+      ${slider("Horizontal", "panX", it.panX || 0, -1, 1, 0.01, pct)}
+      ${slider("Vertical", "panY", it.panY || 0, -1, 1, 0.01, pct)}
+      ${(it.zoom || 1) !== 1 || it.panX || it.panY ? `<div class="btn-row" style="margin:-2px 0 6px"><button class="small-btn" data-act="frame-reset">${ic("crosshair")}Centrar</button></div>` : ""}
       ${slider("Fade in", "vFadeIn", it.vFadeIn || 0, 0, Math.min(5, d / 2), 0.1, secs)}
       ${slider("Fade out", "vFadeOut", it.vFadeOut || 0, 0, Math.min(5, d / 2), 0.1, secs)}
       <h4>Audio (${(m.audio || []).length} ${(m.audio || []).length === 1 ? "pista" : "pistas"})</h4>`;
@@ -1280,7 +1364,7 @@ $("#inspector").addEventListener("input", (e) => {
     it[k] = v;
   }
   const valEl = t.parentElement.querySelector(".val");
-  if (valEl) valEl.textContent = k.startsWith("vol:") || k === "volume" || k === "x" || k === "y" ? pct(v) : k === "size" ? Math.round(v * 1000) / 10 + "" : secs(v);
+  if (valEl) valEl.textContent = k.startsWith("vol:") || ["volume", "x", "y", "zoom", "panX", "panY"].includes(k) ? pct(v) : k === "size" ? Math.round(v * 1000) / 10 + "" : secs(v);
   renderTimeline(); renderPreview(); updateTransport(); scheduleAutosave();
 });
 $("#inspector").addEventListener("change", (e) => {
@@ -1294,6 +1378,7 @@ $("#inspector").addEventListener("click", (e) => {
   if (!it) return;
   if (b.dataset.act === "split") return splitAt();
   if (b.dataset.act === "delete") return deleteSel();
+  if (b.dataset.act === "frame-reset") { commit(); it.zoom = 1; it.panX = 0; it.panY = 0; return changed(); }
   if (b.parentElement.dataset.seg === "fit") { commit(); it.fit = b.dataset.v; return changed(); }
   if (b.dataset.mute != null) {
     commit(); const s = +b.dataset.mute;
@@ -1334,7 +1419,9 @@ function renderExportInfo() {
   const e = presetEstimate(S.preset);
   const enc = S.server.encoders.video[0];
   $("#targetRow").classList.toggle("hidden", !S.server.presets[S.preset].target_mb);
-  $("#expInfo").textContent = `Salida: ${e.w}×${e.h} · ${e.fps} fps · ${fmt(totalDur(), false)} · codificador ${ENC_NAMES[enc] || enc || "ninguno"}`;
+  $("#expInfo").textContent = `${e.w}×${e.h} · ${e.fps} fps · ${fmt(totalDur(), false)} · ${ENC_NAMES[enc] || enc || "sin codificador"}`;
+  const warnRatio = S.preset === "social" && !isVertical();
+  $("#expRatio").classList.toggle("hidden", !warnRatio);
   $$("#presetList .preset").forEach((b) => b.classList.toggle("active", b.dataset.p === S.preset));
   const base = (S.p.name || "video").normalize("NFKD").replace(/[̀-ͯ]/g, "")
     .replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase() || "video";
@@ -1344,6 +1431,9 @@ function renderExportInfo() {
 }
 function openExport() {
   if (totalDur() < 0.1) { toast("Agrega algo al timeline primero"); return; }
+  // A vertical canvas is a Short: preselect the Reels/TikTok/Shorts preset.
+  if (isVertical()) S.preset = "social";
+  else if (S.preset === "social") S.preset = "whatsapp";
   if (S.playing) pause();
   const P = S.server.presets;
   $("#presetList").innerHTML = Object.entries(P).map(([id, p]) =>
@@ -1367,6 +1457,7 @@ $("#presetList").addEventListener("click", (e) => {
   renderExportInfo();
 });
 $("#targetMb").addEventListener("input", renderExportInfo);
+$("#btnMakeVertical").addEventListener("click", () => { setRatio("9:16"); renderExportInfo(); });
 $("#outPath").addEventListener("input", (e) => { e.target.dataset.touched = "1"; });
 $("#btnPickOut").addEventListener("click", async () => {
   const r = await api.post("/api/pick", { kind: "export", suggest: $("#outPath").value });
@@ -1480,6 +1571,29 @@ async function loadProject(p, path) {
 const hubEl = $("#hub");
 const H = { projects: [], lib: null, filter: "", entered: false, cur: null };
 const RATIO_HUE = { "16:9": 0, "9:16": 300, "1:1": 120, "4:5": 40 }; // offsets from --hue
+// Format for new projects, remembered per browser: Short (9:16) or Video (16:9).
+let NEW_FORMAT = "9:16";
+try { NEW_FORMAT = localStorage.getItem("simplecut.format") === "16:9" ? "16:9" : "9:16"; } catch { /* storage blocked */ }
+function withFormat(p) {
+  const [w, h] = RATIOS[NEW_FORMAT];
+  return Object.assign(p, { ratio: NEW_FORMAT, ratioAuto: false, canvas: { w, h } });
+}
+function renderFormat() {
+  $$("#fmtSel button").forEach((b) => {
+    const on = b.dataset.fmt === NEW_FORMAT;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-checked", on);
+  });
+  $("#createLabel").textContent = NEW_FORMAT === "9:16" ? "Crear Short" : "Crear video";
+}
+$("#fmtSel").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-fmt]");
+  if (!b) return;
+  NEW_FORMAT = b.dataset.fmt;
+  try { localStorage.setItem("simplecut.format", NEW_FORMAT); } catch { /* ignore */ }
+  renderFormat();
+});
+renderFormat();
 const EDITOR_PARTS = () => [$(".topbar"), ...$$(".workspace > *"), $(".timeline-area"), $("#editorKeys")];
 
 // The whole palette hangs off --hue; GSAP turns it once every 90 s. The
@@ -1506,7 +1620,8 @@ function setHash(pid) {
   const h = pid ? "#p=" + pid : "";
   if (location.hash !== h) history.replaceState(null, "", location.pathname + h);
 }
-function hubVisible() { return !hubEl.classList.contains("hidden"); }
+// While the hub fades out the editor already owns the keyboard.
+function hubVisible() { return !hubEl.classList.contains("hidden") && !hubEl.dataset.leaving; }
 
 async function openLibraryProject(pid, { animate = true, from = null } = {}) {
   await saveNow();
@@ -1521,18 +1636,24 @@ async function openLibraryProject(pid, { animate = true, from = null } = {}) {
   await enterEditor(animate);
   stageLayout(); renderAll();
 }
-async function enterEditor(animate) {
+// Crossfade to the editor. Never await the tween: rAF is throttled in
+// background tabs, so waiting on it would stall loading the project.
+function enterEditor(animate) {
   if (!hubVisible()) return;
-  if (G && animate) await G.to(hubEl, { autoAlpha: 0, scale: 1.02, duration: 0.3, ease: "power2.in" });
-  hubEl.classList.add("hidden");
-  if (G) {
-    G.set(hubEl, { clearProps: "all" });
-    if (animate) G.from(EDITOR_PARTS(), { opacity: 0.25, y: 10, duration: 0.45, ease: "expo.out", stagger: 0.04, clearProps: "transform,opacity" });
-  }
+  const done = () => {
+    delete hubEl.dataset.leaving;
+    hubEl.classList.add("hidden");
+    if (G) G.set(hubEl, { clearProps: "all" });
+  };
+  if (!G || !animate) return done();
+  hubEl.dataset.leaving = "1";
+  hubEl.style.pointerEvents = "none";
+  G.to(hubEl, { autoAlpha: 0, scale: 1.02, duration: 0.3, ease: "power2.in", onComplete: done });
+  G.from(EDITOR_PARTS(), { opacity: 0.25, y: 10, duration: 0.45, ease: "expo.out", stagger: 0.04, clearProps: "transform,opacity" });
 }
 async function newLibraryProject(project, from) {
   await saveNow();
-  const { id } = await api.post("/api/projects", { project: project || newProject() });
+  const { id } = await api.post("/api/projects", { project: project || withFormat(newProject()) });
   await openLibraryProject(id, { from });
   return id;
 }
@@ -1543,7 +1664,7 @@ function clipTitle(name) {
   return name.replace(/\.[^.]+$/, "").replace(/\.DVR$/i, "");
 }
 async function newProjectFromPath(path, from) {
-  const p = newProject();
+  const p = withFormat(newProject());
   p.name = clipTitle(baseName(path));
   await newLibraryProject(p, from);
   const ms = await importPaths([path]);
@@ -1561,6 +1682,8 @@ async function showHub() {
   setFolder(null);
   setHash(null);
   document.title = "SimpleCut";
+  if (G) { G.killTweensOf(hubEl); G.set(hubEl, { clearProps: "all" }); }
+  delete hubEl.dataset.leaving;
   hubEl.classList.remove("hidden");
   // the staggered entrance plays once per session; coming back is instant
   await renderHub();

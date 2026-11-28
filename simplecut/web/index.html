@@ -117,6 +117,7 @@
       <button type="button" class="ghost" id="btnPickOut">Cambiar…</button>
     </div>
     <div class="exp-info" id="expInfo"></div>
+    <div class="exp-ratio hidden" id="expRatio">El lienzo es horizontal. <button type="button" class="link" id="btnMakeVertical">Pasar a 9:16</button></div>
     <div class="progress hidden" id="expProgress"><div class="bar" id="expBar"></div><span id="expPct" aria-live="polite"></span></div>
     <pre class="exp-err hidden" id="expErr" role="alert"></pre>
     <div class="dlg-actions">
@@ -153,10 +154,16 @@
       <button class="ghost" id="hubOpenScut" title="Abrir un proyecto .scut (O)"><svg class="i" aria-hidden="true"><use href="/static/vendor/icons.svg#folder-open"></use></svg>Abrir</button>
     </header>
     <section class="create-row">
-      <button class="create-card" id="hubNew" title="Nuevo proyecto (N)">
-        <span class="create-plus"><svg class="i" aria-hidden="true"><use href="/static/vendor/icons.svg#plus"></use></svg></span>
-        <span class="create-txt"><b>Crear proyecto</b></span>
-      </button>
+      <div class="create-cell">
+        <button class="create-card" id="hubNew" title="Nuevo proyecto (N)">
+          <span class="create-plus"><svg class="i" aria-hidden="true"><use href="/static/vendor/icons.svg#plus"></use></svg></span>
+          <span class="create-txt"><b id="createLabel">Crear Short</b></span>
+        </button>
+        <div class="fmt" id="fmtSel" role="radiogroup" aria-label="Formato de los proyectos nuevos">
+          <button role="radio" data-fmt="9:16"><svg class="i" aria-hidden="true"><use href="/static/vendor/icons.svg#smartphone"></use></svg>Short 9:16</button>
+          <button role="radio" data-fmt="16:9"><svg class="i" aria-hidden="true"><use href="/static/vendor/icons.svg#monitor"></use></svg>Video 16:9</button>
+        </div>
+      </div>
       <button class="quick" id="hubFromClip" title="Proyecto con el último clip (L)">
         <span class="q-ico"><svg class="i" aria-hidden="true"><use href="/static/vendor/icons.svg#play"></use></svg></span><span class="q-txt"><b>Último clip</b><small id="lastClipName">—</small></span>
       </button>
