@@ -155,10 +155,10 @@ async function importPaths(paths) {
   return r.media;
 }
 function mediaStat(m) {
-  return { proxy: m.proxy, progress: m.progress, error: m.error, vsrc: m.vsrc, vprogress: m.vprogress, verror: m.verror };
+  return { proxy: m.proxy, progress: m.progress, error: m.error, vsrc: m.vsrc, vprogress: m.vprogress, verror: m.verror, damaged: m.damaged };
 }
 function registerMedia(m) {
-  const { proxy, progress, error, vsrc, vprogress, verror, vjob, direct, ...info } = m;
+  const { proxy, progress, error, vsrc, vprogress, verror, vjob, direct, damaged, ...info } = m;
   S.p.media[m.id] = Object.assign(S.p.media[m.id] || {}, info);
   S.mstat[m.id] = mediaStat(m);
   if (proxy === "ready") loadPeaks(m.id);
@@ -191,6 +191,7 @@ setInterval(async () => {
       if (m.proxy === "error") { toast("Error preparando " + m.name, 6000); renderMedia(); }
       else if (m.verror) { toast("No se pudo generar la vista previa de " + m.name, 6000); renderPreview(); }
       else if (m.proxy === "ready" && (was.proxy !== "ready" || m.vsrc !== was.vsrc)) {
+        if (m.damaged && !was.damaged) toast(`«${m.name}» tiene fotogramas dañados (la grabación se guardó mal). Se verá con cortes grises.`, 7000);
         loadPeaks(id); renderMedia(); renderTimeline(); renderPreview();
       } else updateMediaProgress(id);
     } catch { /* ignore */ }

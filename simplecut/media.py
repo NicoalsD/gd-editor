@@ -32,6 +32,14 @@ AUDIO_EXT = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".wma"}
 DIRECT_VCODECS = {"h264", "vp8", "vp9", "av1"}
 DIRECT_CONTAINERS = {".mp4", ".m4v", ".mov", ".mkv", ".webm"}
 COPY_ACODECS = {"opus", "vorbis"}  # can go into .webm without re-encoding
+# Damaged recordings (e.g. an NVIDIA instant replay saved badly) carry
+# garbage colour metadata that ffmpeg 9's scaler rejects, and enough
+# decode errors to trip ffmpeg's default abort threshold. Every video
+# filter chain starts with SANE_COLOR and every command that decodes
+# video passes TOLERANT, so a damaged clip still previews/exports.
+SANE_COLOR = "setparams=color_trc=bt709"
+TOLERANT = ["-max_error_rate", "1"]
+DECODE_ERR = ("error while decoding", "no frame!", "missing picture", "out of range")
 
 
 def media_id(path: str) -> str:
@@ -140,7 +148,8 @@ class MediaStore:
             vsrc = "source" if info["direct"] else ("proxy" if vproxy else None)
         info.update(proxy="ready" if assets else "pending",
                     progress=1.0 if assets else 0.0, error=None, vsrc=vsrc,
-                    vprogress=1.0 if vproxy else 0.0, verror=None, vjob=False)
+                    vprogress=1.0 if vproxy else 0.0, verror=None, vjob=False,
+                    damaged=False)
         with self.lock:
             self.items[mid] = info
         if not assets:
@@ -174,15 +183,32 @@ class MediaStore:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True,
                                 encoding="utf-8", errors="replace")
+        # Drain stderr concurrently. Damaged sources (NVIDIA instant-replay
+        # clips start mid-GOP) make ffmpeg log thousands of decode errors;
+        # if nobody reads them the pipe fills, ffmpeg blocks and progress
+        # sits at 0% forever. Keep only the tail for the error message.
+        tail: list[str] = []
+        bad = [0]
+
+        def drain():
+            for line in proc.stderr:
+                if any(k in line for k in DECODE_ERR):
+                    bad[0] += 1
+                tail.append(line)
+                del tail[:-30]
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
         for line in proc.stdout:
             if line.startswith("out_time_us="):
                 try:
                     on_progress(min(0.99, int(line.split("=")[1]) / 1e6 / dur))
                 except ValueError:
                     pass
-        err = proc.stderr.read()
-        if proc.wait() != 0:
-            raise RuntimeError(err.strip()[-600:] or "ffmpeg falló")
+        code = proc.wait()
+        reader.join(timeout=5)
+        if code != 0:
+            raise RuntimeError("".join(tail).strip()[-600:] or "ffmpeg falló")
+        return bad[0]
 
     def _prepare(self, mid: str):
         """Fast phase: thumbnail, per-track audio and waveform peaks.
@@ -198,8 +224,8 @@ class MediaStore:
             if m["hasVideo"]:
                 t = min(1.0, dur / 3)
                 thumb = threading.Thread(target=subprocess.run, daemon=True, args=(
-                    ["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", src,
-                     "-frames:v", "1", "-vf", "scale=-2:180", "-q:v", "4",
+                    ["ffmpeg", "-v", "error", "-y", *TOLERANT, "-ss", f"{t:.2f}", "-i", src,
+                     "-frames:v", "1", "-vf", SANE_COLOR + ",scale=-2:180", "-q:v", "4",
                      os.path.join(folder, "thumb.jpg")],), kwargs={
                     "capture_output": True, "timeout": 120})
                 thumb.start()
@@ -254,19 +280,19 @@ class MediaStore:
         folder = self.folder(mid)
         fps = min(m.get("fps") or 30, 30)
         long_ = 640
-        vf = (f"scale='if(gte(iw,ih),{long_},-2)':'if(gte(iw,ih),-2,{long_})',"
+        vf = (f"{SANE_COLOR},scale='if(gte(iw,ih),{long_},-2)':'if(gte(iw,ih),-2,{long_})',"
               f"fps={fps:.3f},format=yuv420p")
-        cmd = ["ffmpeg", "-hide_banner", "-v", "error", "-y", "-i", m["path"],
+        cmd = ["ffmpeg", "-hide_banner", "-v", "error", "-y", *TOLERANT, "-i", m["path"],
                "-map", "0:v:0", "-vf", vf, "-c:v", "libvpx",
                "-deadline", "realtime", "-cpu-used", "8",
                "-b:v", "900k", "-g", str(int(fps // 2) or 15),
                "-threads", str(min(os.cpu_count() or 4, 8)),
                "-an", os.path.join(folder, "proxy.webm")]
         try:
-            self._ffmpeg_progress(cmd, max(m["duration"], 0.1),
-                                  lambda p: self._set(mid, vprogress=p))
+            bad = self._ffmpeg_progress(cmd, max(m["duration"], 0.1),
+                                        lambda p: self._set(mid, vprogress=p))
             open(os.path.join(folder, "done"), "w").close()
-            self._set(mid, vsrc="proxy", vprogress=1.0, vjob=False)
+            self._set(mid, vsrc="proxy", vprogress=1.0, vjob=False, damaged=bad > 20)
         except Exception as e:  # noqa: BLE001
             self._set(mid, verror=str(e), vjob=False)
 

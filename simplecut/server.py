@@ -244,8 +244,9 @@ def clip_thumb(path: str) -> str | None:
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with THUMB_LOCK:
         for t in ("2", "0"):
-            subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", t, "-i", real, "-frames:v", "1",
-                            "-vf", "scale=480:-2", "-q:v", "4", out],
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-max_error_rate", "1", "-ss", t,
+                            "-i", real, "-frames:v", "1",
+                            "-vf", "setparams=color_trc=bt709,scale=480:-2", "-q:v", "4", out],
                            capture_output=True, timeout=60)
             if os.path.exists(out):
                 return out

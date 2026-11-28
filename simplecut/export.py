@@ -24,6 +24,8 @@ from __future__ import annotations
 import os
 import subprocess
 
+from .media import SANE_COLOR, TOLERANT
+
 # ---------------------------------------------------------------- presets ---
 
 PRESETS = {
@@ -246,7 +248,7 @@ def build_command(project: dict, preset_id: str, encoders: dict, out_path: str,
     venc = (encoders.get("video") or ["libopenh264"])[0]
     aenc = encoders.get("audio", "aac")
 
-    args = [ffmpeg, "-hide_banner", "-nostdin", "-y"]
+    args = [ffmpeg, "-hide_banner", "-nostdin", "-y", *TOLERANT]
     if venc == "h264_vaapi":
         args += ["-vaapi_device", encoders["vaapi_device"]]
     graph: list[str] = []
@@ -269,7 +271,7 @@ def build_command(project: dict, preset_id: str, encoders: dict, out_path: str,
         d = clip_dur(c)
         idx = add_input(m["path"], float(c["in"]), d)
         chain = _fit_chain(
-            f"[{idx}:v:0]setpts=PTS-STARTPTS,fps={fps_s},",
+            f"[{idx}:v:0]{SANE_COLOR},setpts=PTS-STARTPTS,fps={fps_s},",
             f"[fit{i}]", c.get("fit", "contain"), W, H, str(i))
         graph.append(chain)
         v = f"[fit{i}]setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=2"
