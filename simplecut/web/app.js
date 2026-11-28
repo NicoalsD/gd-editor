@@ -15,13 +15,28 @@ function fmt(t, ms = true) {
   const base = (h ? h + ":" + String(m).padStart(2, "0") : String(m).padStart(2, "0")) + ":" + String(s).padStart(2, "0");
   return ms ? base + "." + String(cs).padStart(2, "0") : base;
 }
+// GSAP drives every transition. If it fails to load, or the user asked the
+// OS for reduced motion, the UI still works: tweens just jump to the end.
+const G = window.gsap || null;
+const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
+if (G && REDUCED) G.globalTimeline.timeScale(1000);
+const EASE = "power3.out";
+
 function toast(msg, ms = 2600) {
   const el = $("#toast");
   el.textContent = msg;
-  el.classList.add("show");
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => el.classList.remove("show"), ms);
+  if (G) {
+    G.killTweensOf(el);
+    G.fromTo(el, { autoAlpha: 0, y: 14, scale: 0.96 }, { autoAlpha: 1, y: 0, scale: 1, duration: 0.35, ease: "back.out(1.8)" });
+    toast._t = setTimeout(() => G.to(el, { autoAlpha: 0, y: 8, duration: 0.25, ease: "power2.in" }), ms);
+  } else {
+    el.style.visibility = "visible"; el.style.opacity = 1;
+    toast._t = setTimeout(() => { el.style.opacity = 0; el.style.visibility = "hidden"; }, ms);
+  }
 }
+const baseName = (p) => String(p || "").split(/[\\/]/).pop();
+const fmtBytes = (b) => b >= 1e12 ? (b / 1e12).toFixed(1) + " TB" : b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : b >= 1e6 ? Math.round(b / 1e6) + " MB" : Math.max(0, Math.round(b / 1e3)) + " KB";
 const api = {
   async get(url) { const r = await fetch(url); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j; },
   async post(url, body) {
@@ -42,7 +57,16 @@ const S = {
   pps: 30, undo: [], redo: [], lastKey: null, lastKeyT: 0,
   projectPath: null, exportJob: null, preset: "whatsapp",
   pid: null, // id of the open project in the library (null = hub)
+  folder: null, // that project's folder on disk (exports go to folder/exports)
+  seenMedia: new Set(), flashId: null, // only for entrance animations
 };
+const sep = () => (S.server?.platform === "windows" ? "\\" : "/");
+function setFolder(folder) {
+  S.folder = folder || null;
+  const b = $("#projFolder");
+  b.textContent = folder ? folder.replace(/^.*?([\\/]GD[\\/])/, "GD" + sep()) : "";
+  b.title = folder ? "Abrir " + folder : "";
+}
 
 // ---------------------------------------------------------- model helpers --
 const clipDur = (c) => Math.max(0, c.out - c.in);
@@ -107,7 +131,10 @@ let autosaveT = null;
 function saveNow() {
   clearTimeout(autosaveT); autosaveT = null;
   if (!S.pid) return Promise.resolve();
-  return api.post("/api/projects/" + S.pid, { project: S.p, path: S.projectPath }).catch(() => {});
+  const pid = S.pid;
+  return api.post("/api/projects/" + pid, { project: S.p, path: S.projectPath })
+    .then((r) => { if (S.pid === pid && r.folder && r.folder !== S.folder) setFolder(r.folder); })
+    .catch(() => {});
 }
 function scheduleAutosave() {
   clearTimeout(autosaveT);
@@ -123,7 +150,7 @@ window.addEventListener("pagehide", () => {
 async function importPaths(paths) {
   if (!paths.length) return [];
   const r = await api.post("/api/import", { paths });
-  for (const e of r.errors) toast("No se pudo abrir " + e.path.split("/").pop() + ": " + e.error, 5000);
+  for (const e of r.errors) toast("No se pudo abrir " + baseName(e.path) + ": " + e.error, 5000);
   for (const m of r.media) registerMedia(m);
   return r.media;
 }
@@ -187,6 +214,7 @@ function addMediaToTimeline(mid, opts = {}) {
     const idx = opts.index ?? S.p.main.length;
     S.p.main.splice(idx, 0, c);
     S.sel = { kind: "main", id: c.id };
+    S.flashId = c.id;
   } else {
     const start = opts.time ?? S.t;
     const dur = m.duration;
@@ -194,6 +222,7 @@ function addMediaToTimeline(mid, opts = {}) {
     const a = { id: uid(), mediaId: mid, stream: 0, start, in: 0, out: dur, volume: 1, muted: false, aFadeIn: 0, aFadeOut: 0, lane };
     S.p.audio.push(a);
     S.sel = { kind: "aud", id: a.id };
+    S.flashId = a.id;
   }
   changed();
 }
@@ -227,6 +256,12 @@ function renderMedia() {
       ${ready ? "" : `<div class="prog" style="width:${Math.round((st.progress || 0) * 100)}%"></div>`}
     </div>`;
   }).join("");
+  const fresh = ids.filter((id) => !S.seenMedia.has(id));
+  fresh.forEach((id) => S.seenMedia.add(id));
+  if (G && fresh.length) {
+    G.from(fresh.map((id) => $(`.mcard[data-mid="${id}"]`, list)).filter(Boolean),
+      { autoAlpha: 0, y: 12, scale: 0.94, duration: 0.45, ease: "back.out(1.6)", stagger: 0.05, clearProps: "transform,opacity,visibility" });
+  }
 }
 function updateMediaProgress(id) {
   const el = $(`.mcard[data-mid="${id}"] .prog`);
@@ -358,6 +393,11 @@ function renderTimelineNow() {
     if (cv) drawWave(cv, mid, s, tin, tout, vol);
   }
   updatePlayhead();
+  if (S.flashId && G) {
+    const els = $$(`#lanes .clip[data-id="${S.flashId}"]`);
+    if (els.length) G.from(els, { scaleX: 0.4, autoAlpha: 0, transformOrigin: "left center", duration: 0.45, ease: "expo.out", stagger: 0.04, clearProps: "transform,opacity,visibility" });
+  }
+  S.flashId = null;
   $("#btnUndo").disabled = !S.undo.length;
   $("#btnRedo").disabled = !S.redo.length;
   $("#btnDelete").disabled = !S.sel;
@@ -1236,9 +1276,11 @@ function renderExportInfo() {
   $("#targetRow").classList.toggle("hidden", !S.server.presets[S.preset].target_mb);
   $("#expInfo").textContent = `Salida: ${e.w}×${e.h} · ${e.fps} fps · ${fmt(totalDur(), false)} · codificador ${ENC_NAMES[enc] || enc || "ninguno"}`;
   $$("#presetList .preset").forEach((b) => b.classList.toggle("active", b.dataset.p === S.preset));
-  const base = (S.p.name || "video").replace(/[\\/:*?"<>|]+/g, "-").trim() || "video";
+  const base = (S.p.name || "video").normalize("NFKD").replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase() || "video";
   const out = $("#outPath");
-  if (!out.dataset.touched) out.value = `${S.server.videosDir}/${base}-${S.preset.replace("_", "-")}.mp4`;
+  const dir = S.folder ? S.folder + sep() + "exports" : S.server.videosDir;
+  if (!out.dataset.touched) out.value = `${dir}${sep()}${base}-${S.preset.replace("_", "-")}.mp4`;
 }
 function openExport() {
   if (totalDur() < 0.1) { toast("Agrega algo al timeline primero"); return; }
@@ -1253,6 +1295,10 @@ function openExport() {
   $("#btnExpGo").textContent = "Exportar";
   renderExportInfo();
   $("#exportDlg").showModal();
+  if (G) {
+    G.fromTo("#exportDlg", { autoAlpha: 0, y: 24, scale: 0.97 }, { autoAlpha: 1, y: 0, scale: 1, duration: 0.4, ease: EASE });
+    G.from("#presetList .preset", { autoAlpha: 0, y: 10, duration: 0.35, ease: EASE, stagger: 0.035, delay: 0.08, clearProps: "all" });
+  }
 }
 $("#presetList").addEventListener("click", (e) => {
   const b = e.target.closest(".preset");
@@ -1279,7 +1325,8 @@ $("#btnExpGo").addEventListener("click", async () => {
   $("#expErr").classList.add("hidden");
   $("#btnReveal").classList.add("hidden");
   $("#expProgress").classList.remove("hidden");
-  $("#expBar").style.width = "0%"; $("#expPct").textContent = "Iniciando…";
+  if (G) G.killTweensOf("#expBar");
+  $("#expBar").style.width = "0%"; $("#expBar").style.backgroundPosition = "0% 0"; $("#expPct").textContent = "Iniciando…";
   try {
     const r = await api.post("/api/export", body);
     S.exportJob = r.id;
@@ -1297,7 +1344,8 @@ async function pollExport() {
   const j = await api.get("/api/export/" + S.exportJob).catch(() => null);
   if (!j) return setTimeout(pollExport, 800);
   const p = Math.round((j.progress || 0) * 100);
-  $("#expBar").style.width = p + "%";
+  if (G) G.to("#expBar", { width: p + "%", duration: 0.45, ease: "power2.out", overwrite: "auto" });
+  else $("#expBar").style.width = p + "%";
   $("#expPct").textContent = p + "%";
   if (j.state === "running") return setTimeout(pollExport, 400);
   S.exportJob = null;
@@ -1305,7 +1353,11 @@ async function pollExport() {
   if (j.state === "done") {
     $("#expPct").textContent = `¡Listo! ${(j.size / 1048576).toFixed(1)} MB`;
     $("#btnReveal").classList.remove("hidden");
-    toast("Video exportado: " + j.out.split("/").pop(), 4000);
+    if (G) {
+      G.to("#expBar", { width: "100%", backgroundPosition: "100% 0", duration: 0.6, ease: EASE });
+      G.fromTo("#expPct", { scale: 0.8 }, { scale: 1, duration: 0.5, ease: "back.out(3)" });
+    }
+    toast("Video exportado: " + baseName(j.out), 4000);
   } else if (j.state === "cancelled") {
     $("#expProgress").classList.add("hidden");
     toast("Exportación cancelada");
@@ -1316,7 +1368,7 @@ async function pollExport() {
 async function saveProject(as = false) {
   let path = S.projectPath;
   if (!path || as) {
-    const r = await api.post("/api/pick", { kind: "project_save", name: S.p.name });
+    const r = await api.post("/api/pick", { kind: "project_save", name: S.p.name, folder: S.folder });
     if (!r.paths[0]) return;
     path = r.paths[0];
   }
@@ -1348,6 +1400,7 @@ function resetClientState() {
   for (const el of textEls.values()) el.remove();
   textEls.clear();
   const out = $("#outPath"); out.value = ""; delete out.dataset.touched;
+  S.seenMedia.clear(); S.flashId = null;
   $("#tlScroll").scrollLeft = 0;
 }
 async function loadProject(p, path) {
@@ -1361,37 +1414,98 @@ async function loadProject(p, path) {
 }
 
 // ------------------------------------------------------------------- hub ---
+// Home screen in the CapCut mould: sidebar, a big "create" card, recent
+// clips (one keystroke turns one into a project) and the project grid.
+// Every project is a folder in Videos/GD/02_Proyectos.
 const hubEl = $("#hub");
+const H = { projects: [], lib: null, filter: "", entered: false, cur: null };
+const RATIO_HUE = { "16:9": 0, "9:16": 300, "1:1": 120, "4:5": 40 }; // offsets from --hue
+const EDITOR_PARTS = () => [$(".topbar"), ...$$(".workspace > *"), $(".timeline-area"), $("#editorKeys")];
+
+// The whole palette hangs off --hue; GSAP turns it once every 90 s. The
+// variable is only written when the integer value changes (~4×/s), so the
+// cost of restyling the page is negligible even during playback.
+(function startHue() {
+  if (!G || REDUCED) return;
+  const o = { h: 265 }; let last = -1;
+  G.to(o, { h: 265 + 360, duration: 90, ease: "none", repeat: -1, onUpdate() {
+    const h = Math.round(o.h) % 360;
+    if (h !== last) { last = h; document.documentElement.style.setProperty("--hue", h); }
+  } });
+})();
+// Pointer-follow highlight on the big buttons.
+for (const el of $$(".create-card, .quick")) {
+  el.addEventListener("pointermove", (e) => {
+    const r = el.getBoundingClientRect();
+    el.style.setProperty("--mx", e.clientX - r.left + "px");
+    el.style.setProperty("--my", e.clientY - r.top + "px");
+  });
+}
+
 function setHash(pid) {
   const h = pid ? "#p=" + pid : "";
   if (location.hash !== h) history.replaceState(null, "", location.pathname + h);
 }
-async function openLibraryProject(pid) {
+function hubVisible() { return !hubEl.classList.contains("hidden"); }
+
+async function openLibraryProject(pid, { animate = true, from = null } = {}) {
   await saveNow();
+  if (G && animate && from) G.to(from, { scale: 1.04, duration: 0.25, ease: EASE });
   const doc = await api.get("/api/projects/" + pid);
   S.pid = null; // don't autosave while loading
   await loadProject(doc.project || {}, doc.path);
   S.pid = pid;
+  setFolder(doc.folder);
   setHash(pid);
-  hubEl.classList.add("hidden");
   document.title = (S.p.name || "Proyecto") + " · SimpleCut";
+  await enterEditor(animate);
   stageLayout(); renderAll();
 }
-async function newLibraryProject() {
+async function enterEditor(animate) {
+  if (!hubVisible()) return;
+  if (G && animate) await G.to(hubEl, { autoAlpha: 0, scale: 1.02, duration: 0.3, ease: "power2.in" });
+  hubEl.classList.add("hidden");
+  if (G) {
+    G.set(hubEl, { clearProps: "all" });
+    if (animate) G.from(EDITOR_PARTS(), { autoAlpha: 0, y: 18, duration: 0.55, ease: EASE, stagger: 0.05, clearProps: "transform,opacity,visibility" });
+  }
+}
+async function newLibraryProject(project, from) {
   await saveNow();
-  const { id } = await api.post("/api/projects", { project: newProject() });
-  await openLibraryProject(id);
-  $("#projName").focus(); $("#projName").select();
+  const { id } = await api.post("/api/projects", { project: project || newProject() });
+  await openLibraryProject(id, { from });
+  return id;
+}
+// "Geometry Dash 2026.11.25 - 16.26.00.03.DVR.mp4" -> "GD 2026-11-25 16.26"
+function clipTitle(name) {
+  const m = name.match(/(\d{4})\.(\d{2})\.(\d{2})\s*-\s*(\d{2})\.(\d{2})/);
+  if (m) return `GD ${m[1]}-${m[2]}-${m[3]} ${m[4]}.${m[5]}`;
+  return name.replace(/\.[^.]+$/, "").replace(/\.DVR$/i, "");
+}
+async function newProjectFromPath(path, from) {
+  const p = newProject();
+  p.name = clipTitle(baseName(path));
+  await newLibraryProject(p, from);
+  const ms = await importPaths([path]);
+  if (ms[0]) { addMediaToTimeline(ms[0].id); S.undo = []; renderTimeline(); }
+  toast("Proyecto creado con " + baseName(path));
+}
+async function newProjectFromImport() {
+  const r = await api.post("/api/pick", { kind: "media" });
+  if (r.paths[0]) await newProjectFromPath(r.paths[0], $("#hubImport"));
 }
 async function showHub() {
   await saveNow();
   resetClientState();
   S.p = newProject(); S.pid = null; S.projectPath = null;
+  setFolder(null);
   setHash(null);
   document.title = "SimpleCut";
   hubEl.classList.remove("hidden");
-  renderHub();
+  H.entered = false;
+  await renderHub();
 }
+
 const relFmt = new Intl.RelativeTimeFormat("es", { numeric: "auto" });
 function ago(ts) {
   const d = (ts * 1000 - Date.now()) / 1000;
@@ -1399,72 +1513,224 @@ function ago(ts) {
   for (const [u, s] of units) if (Math.abs(d) >= s) return relFmt.format(Math.round(d / s), u);
   return "hace un momento";
 }
+
 async function renderHub() {
-  const grid = $("#hubGrid");
-  let list = [];
-  try { list = await api.get("/api/projects"); } catch (e) { toast(e.message); }
-  grid.innerHTML = `<button class="pcard new" data-new><span class="plus">＋</span>Nuevo proyecto</button>` +
-    list.map((p) => `<div class="pcard" tabindex="0" role="button" data-pid="${p.id}" title="${esc(p.path || p.name)}">
-      <div class="pthumb" ${p.thumb ? `style="background-image:url('/cache/${p.thumb}/thumb.jpg')"` : ""}>${p.thumb ? "" : "✂"}
-        ${p.duration > 0 ? `<span class="pdur">${fmt(p.duration, false)}</span>` : ""}</div>
-      <div class="pmenu">
-        <button data-act="rename" title="Renombrar">Renombrar</button>
-        <button data-act="dup" title="Duplicar">Duplicar</button>
-        <button data-act="del" title="Eliminar">Eliminar</button>
-      </div>
-      <div class="pinfo"><div class="pname">${esc(p.name)}</div>
-      <div class="psub">${ago(p.updated)} · ${p.clips} ${p.clips === 1 ? "clip" : "clips"} · ${p.ratio}</div></div>
-    </div>`).join("") +
-    (list.length ? "" : `<p class="hub-empty">Aún no tienes proyectos. Crea uno para empezar a editar.</p>`);
+  const [projects, lib] = await Promise.all([
+    api.get("/api/projects").catch((e) => { toast(e.message); return []; }),
+    api.get("/api/library").catch(() => null),
+  ]);
+  H.projects = projects; H.lib = lib;
+  const first = !H.entered;
+  renderSidebar(first);
+  renderCards(first);
+  if (first && G) {
+    G.from(".hub-side > *", { autoAlpha: 0, x: -16, duration: 0.5, ease: EASE, stagger: 0.06, clearProps: "all" });
+    G.from(".hub-head > *", { autoAlpha: 0, y: -8, duration: 0.45, ease: EASE, stagger: 0.04, clearProps: "all" });
+    G.from(".create-row > *", { autoAlpha: 0, y: 22, scale: 0.97, duration: 0.6, ease: "back.out(1.4)", stagger: 0.08, delay: 0.1, clearProps: "transform,opacity,visibility" });
+  }
+  H.entered = true;
 }
-$("#hubGrid").addEventListener("click", async (e) => {
-  if (e.target.closest("[data-new]")) return newLibraryProject().catch((er) => toast(er.message));
-  const card = e.target.closest(".pcard[data-pid]");
-  if (!card || e.target.closest(".pname-edit")) return;
-  const pid = card.dataset.pid, act = e.target.closest("[data-act]")?.dataset.act;
-  try {
-    if (act === "del") {
-      const b = e.target.closest("button");
-      if (!b.classList.contains("confirm")) {
-        b.classList.add("confirm"); b.textContent = "¿Eliminar?";
-        setTimeout(() => { if (b.isConnected) { b.classList.remove("confirm"); b.textContent = "Eliminar"; } }, 3000);
-        return;
-      }
-      await api.post(`/api/projects/${pid}/delete`);
-      toast("Proyecto eliminado (los videos originales no se tocan)");
-      return renderHub();
-    }
-    if (act === "dup") { await api.post(`/api/projects/${pid}/duplicate`); return renderHub(); }
-    if (act === "rename") {
-      const nameEl = $(".pname", card);
-      const inp = document.createElement("input");
-      inp.className = "pname-edit"; inp.value = nameEl.textContent; inp.spellcheck = false;
-      nameEl.replaceWith(inp); inp.focus(); inp.select();
-      let done = false;
-      const finish = async (ok) => {
-        if (done) return; done = true;
-        if (ok && inp.value.trim()) await api.post(`/api/projects/${pid}`, { rename: inp.value.trim() }).catch((er) => toast(er.message));
-        renderHub();
-      };
-      inp.addEventListener("keydown", (ev) => { ev.stopPropagation(); if (ev.key === "Enter") finish(true); if (ev.key === "Escape") finish(false); });
-      inp.addEventListener("blur", () => finish(true));
+
+function renderSidebar(animate) {
+  const lib = H.lib;
+  $("#projCount").textContent = H.projects.length || "";
+  $("#clipCount").textContent = lib?.recent?.length || "";
+  const last = lib?.recent?.[0];
+  $("#lastClipName").textContent = last ? clipTitle(last.name) + " · " + ago(last.mtime) : "No hay clips todavía";
+  $("#hubFromClip").disabled = !last;
+  if (!lib) return;
+  const cats = lib.categories.filter((c) => c.size > 0).sort((a, b) => b.size - a.size);
+  const used = cats.reduce((a, c) => a + c.size, 0) || 1;
+  const col = (i) => `hsl(calc(var(--hue) + ${i * 70}) 85% 66%)`;
+  $("#libSize").textContent = fmtBytes(used);
+  $("#storeBar").innerHTML = cats.map((c, i) => `<i style="width:${(c.size / used) * 100}%;background:${col(i)}"></i>`).join("");
+  $("#storeLegend").innerHTML = cats.map((c, i) => `<button data-path="${esc(c.path)}" title="Abrir ${esc(c.path)}"><i style="background:${col(i)}"></i>${esc(c.label)}<b>${fmtBytes(c.size)}</b></button>`).join("");
+  $("#storeFree").textContent = lib.disk ? `${fmtBytes(lib.disk.free)} libres en el disco` : "";
+  if (G && animate) G.from("#storeBar i", { scaleX: 0, transformOrigin: "left", duration: 0.9, ease: "expo.out", stagger: 0.08, delay: 0.3 });
+}
+$("#storeLegend").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-path]");
+  if (b) api.post("/api/reveal", { path: b.dataset.path }).catch((er) => toast(er.message));
+});
+$("#hubProjectsFolder").addEventListener("click", () => api.post("/api/reveal", { path: S.server.projectsRoot }).catch((e) => toast(e.message)));
+$$(".side-nav .nav-item").forEach((b) => b.addEventListener("click", () => {
+  $$(".side-nav .nav-item").forEach((x) => x.classList.toggle("active", x === b));
+  const target = $("#" + b.dataset.go);
+  if (b.dataset.go === "hubBody") target.scrollTo({ top: 0 }); else target.scrollIntoView({ block: "start" });
+}));
+
+function clipCard(c) {
+  const obs = /00_Raw-OBS/i.test(c.path);
+  return `<div class="card" tabindex="0" role="button" data-clip="${esc(c.path)}" title="${esc(c.path)}" style="--h:calc(var(--hue) + ${obs ? 200 : 120})">
+    <div class="thumb" style="background-image:url('/api/clipthumb?p=${encodeURIComponent(c.path)}')">
+      <span class="chip c">${obs ? "OBS" : "NVIDIA"}</span>
+      <span class="play-hint"><span>+</span></span>
+      <span class="dur">${fmtBytes(c.size)}</span>
+    </div>
+    <div class="info"><div class="name">${esc(clipTitle(c.name))}</div><div class="sub">${ago(c.mtime)} · ${esc(c.name)}</div></div>
+  </div>`;
+}
+function projectCard(p) {
+  const hueOff = RATIO_HUE[p.ratio] ?? 0;
+  const thumb = p.thumb ? `style="background-image:url('/cache/${p.thumb}/thumb.jpg')"` : "";
+  return `<div class="card" tabindex="0" role="button" data-pid="${p.id}" title="${esc(p.folder)}" style="--h:calc(var(--hue) + ${hueOff})">
+    <div class="thumb" ${thumb}>${p.thumb ? "" : `<span class="ph">✂</span>`}
+      <span class="chip c">${esc(p.ratio)}</span>
+      <span class="menu">
+        <button data-act="rename" title="Renombrar (R)">✎</button>
+        <button data-act="dup" title="Duplicar (D)">⧉</button>
+        <button data-act="folder" title="Abrir carpeta (E)">📁</button>
+        <button data-act="del" title="Mover a la papelera (Supr)">🗑</button>
+      </span>
+      ${p.duration > 0 ? `<span class="dur">${fmt(p.duration, false)}</span>` : ""}
+    </div>
+    <div class="info"><div class="name">${esc(p.name)}</div>
+      <div class="sub">${ago(p.updated)} · ${p.clips} ${p.clips === 1 ? "clip" : "clips"}${p.exports ? ` · ${p.exports} exportado${p.exports === 1 ? "" : "s"}` : ""}</div></div>
+  </div>`;
+}
+function renderCards(animate) {
+  const f = H.filter.toLowerCase();
+  const clips = (H.lib?.recent || []).filter((c) => !f || c.name.toLowerCase().includes(f) || clipTitle(c.name).toLowerCase().includes(f));
+  const projs = H.projects.filter((p) => !f || p.name.toLowerCase().includes(f));
+  $("#clipList").innerHTML = clips.length ? clips.map(clipCard).join("")
+    : `<p class="list-empty">${f ? "Ningún clip coincide." : "Graba algo con NVIDIA App u OBS: los clips de 01_Clips-NVIDIA y 00_Raw-OBS aparecen aquí."}</p>`;
+  $("#projList").innerHTML = projs.length ? projs.map(projectCard).join("")
+    : `<p class="list-empty">${f ? "Ningún proyecto coincide." : "Aún no hay proyectos. Crea uno o elige un clip de arriba."}</p>`;
+  $("#projHint").textContent = H.projects.length ? `${H.projects.length} en ${shortRoot()}` : "";
+  if (G && animate) {
+    G.from("#clipList .card", { autoAlpha: 0, x: 30, duration: 0.55, ease: EASE, stagger: 0.05, delay: 0.25, clearProps: "transform,opacity,visibility" });
+    G.from("#projList .card", { autoAlpha: 0, y: 24, scale: 0.96, duration: 0.55, ease: EASE, stagger: { each: 0.04, grid: "auto", from: "start" }, delay: 0.35, clearProps: "transform,opacity,visibility" });
+  }
+}
+const shortRoot = () => String(S.server.projectsRoot || "").replace(/^.*?([\\/]GD[\\/])/, "GD" + sep());
+
+// ----- keyboard: arrows move between cards (grid-aware), Enter opens
+const allCards = () => $$("#clipList .card, #projList .card");
+function focusCard(el) {
+  if (!el) return;
+  $$(".card.cur").forEach((c) => c.classList.remove("cur"));
+  el.classList.add("cur");
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: REDUCED ? "auto" : "smooth" });
+}
+function moveFocus(dir) {
+  const cards = allCards();
+  if (!cards.length) return;
+  const cur = document.activeElement?.closest?.(".card") || $(".card.cur");
+  if (!cur) return focusCard(cards[0]);
+  const i = cards.indexOf(cur);
+  if (dir === "left") return focusCard(cards[i - 1]);
+  if (dir === "right") return focusCard(cards[i + 1]);
+  // up/down: closest card horizontally on the next visual row
+  const r = cur.getBoundingClientRect();
+  const cx = r.left + r.width / 2;
+  const cand = cards.filter((c) => {
+    const b = c.getBoundingClientRect();
+    return dir === "down" ? b.top > r.bottom - 4 : b.bottom < r.top + 4;
+  });
+  if (!cand.length) return;
+  const rowTop = dir === "down" ? Math.min(...cand.map((c) => c.getBoundingClientRect().top)) : Math.max(...cand.map((c) => c.getBoundingClientRect().top));
+  const row = cand.filter((c) => Math.abs(c.getBoundingClientRect().top - rowTop) < 6);
+  row.sort((a, b) => Math.abs(a.getBoundingClientRect().left + a.offsetWidth / 2 - cx) - Math.abs(b.getBoundingClientRect().left + b.offsetWidth / 2 - cx));
+  focusCard(row[0]);
+}
+
+async function hubActivate(card, act) {
+  if (!card) return;
+  if (card.dataset.clip) return newProjectFromPath(card.dataset.clip, card);
+  const pid = card.dataset.pid;
+  if (!pid) return;
+  if (act === "folder") return api.post(`/api/projects/${pid}/reveal`);
+  if (act === "dup") {
+    await api.post(`/api/projects/${pid}/duplicate`);
+    toast("Proyecto duplicado");
+    return renderHub();
+  }
+  if (act === "del") {
+    const b = $('[data-act="del"]', card);
+    if (!card.dataset.confirm) {
+      card.dataset.confirm = "1";
+      b.classList.add("confirm"); b.textContent = "¿Papelera?";
+      if (G) G.fromTo(card, { x: -5 }, { x: 0, duration: 0.5, ease: "elastic.out(1, 0.3)" });
+      setTimeout(() => { if (card.isConnected) { delete card.dataset.confirm; b.classList.remove("confirm"); b.textContent = "🗑"; } }, 3000);
       return;
     }
-    await openLibraryProject(pid);
-  } catch (er) { toast(er.message, 5000); }
+    if (G) await G.to(card, { autoAlpha: 0, scale: 0.9, y: 10, duration: 0.3, ease: "power2.in" });
+    await api.post(`/api/projects/${pid}/delete`);
+    toast("Carpeta del proyecto movida a la papelera (los clips originales no se tocan)", 4200);
+    return renderHub();
+  }
+  if (act === "rename") {
+    const nameEl = $(".name", card);
+    const inp = document.createElement("input");
+    inp.className = "name-edit"; inp.value = nameEl.textContent; inp.spellcheck = false;
+    nameEl.replaceWith(inp); inp.focus(); inp.select();
+    let done = false;
+    const finish = async (ok) => {
+      if (done) return; done = true;
+      if (ok && inp.value.trim() && inp.value.trim() !== nameEl.textContent) {
+        await api.post(`/api/projects/${pid}`, { rename: inp.value.trim() }).catch((er) => toast(er.message));
+      }
+      await renderHub();
+      focusCard($(`.card[data-pid="${pid}"]`));
+    };
+    inp.addEventListener("keydown", (ev) => { ev.stopPropagation(); if (ev.key === "Enter") finish(true); if (ev.key === "Escape") finish(false); });
+    inp.addEventListener("blur", () => finish(true));
+    inp.addEventListener("click", (ev) => ev.stopPropagation());
+    return;
+  }
+  return openLibraryProject(pid, { from: card });
+}
+for (const id of ["#projList", "#clipList"]) {
+  $(id).addEventListener("click", (e) => {
+    const card = e.target.closest(".card");
+    if (!card || e.target.closest(".name-edit")) return;
+    const act = e.target.closest("[data-act]")?.dataset.act;
+    hubActivate(card, act).catch((er) => toast(er.message, 5000));
+  });
+  $(id).addEventListener("focusin", (e) => {
+    const card = e.target.closest(".card");
+    if (card) { $$(".card.cur").forEach((c) => c !== card && c.classList.remove("cur")); card.classList.add("cur"); }
+  });
+}
+$("#hubFilter").addEventListener("input", (e) => { H.filter = e.target.value.trim(); renderCards(false); });
+$("#hubFilter").addEventListener("keydown", (e) => {
+  e.stopPropagation();
+  if (e.key === "Escape") { e.target.value = ""; H.filter = ""; renderCards(false); e.target.blur(); }
+  if (e.key === "ArrowDown" || e.key === "Enter") { e.preventDefault(); focusCard(allCards()[0]); }
 });
-$("#hubGrid").addEventListener("keydown", (e) => {
-  const card = e.target.closest(".pcard[data-pid]");
-  if (card && e.target === card && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openLibraryProject(card.dataset.pid).catch((er) => toast(er.message)); }
+document.addEventListener("keydown", (e) => {
+  if (!hubVisible() || e.ctrlKey || e.metaKey || e.altKey) return;
+  const tag = (e.target.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea") return;
+  const run = (p) => Promise.resolve(p).catch((er) => toast(er.message, 5000));
+  const card = document.activeElement?.closest?.(".card");
+  const k = e.key;
+  const arrows = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
+  if (arrows[k]) { e.preventDefault(); moveFocus(arrows[k]); }
+  else if (k === "Enter" && card) { e.preventDefault(); run(hubActivate(card)); }
+  else if (k === "/") { e.preventDefault(); $("#hubFilter").focus(); }
+  else if (k === "n" || k === "N") run(newLibraryProject(null, $("#hubNew")));
+  else if (k === "o" || k === "O") run(openProject());
+  else if (k === "i" || k === "I") run(newProjectFromImport());
+  else if ((k === "l" || k === "L") && H.lib?.recent?.[0]) run(newProjectFromPath(H.lib.recent[0].path, $("#hubFromClip")));
+  else if (card?.dataset.pid) {
+    const act = { r: "rename", R: "rename", d: "dup", D: "dup", e: "folder", E: "folder", Delete: "del", Backspace: "del" }[k];
+    if (act) { e.preventDefault(); run(hubActivate(card, act)); }
+  }
 });
-$("#hubNew").addEventListener("click", () => newLibraryProject().catch((e) => toast(e.message)));
+$("#hubNew").addEventListener("click", () => newLibraryProject(null, $("#hubNew")).catch((e) => toast(e.message)));
+$("#hubFromClip").addEventListener("click", () => { const c = H.lib?.recent?.[0]; if (c) newProjectFromPath(c.path, $("#hubFromClip")).catch((e) => toast(e.message)); });
+$("#hubImport").addEventListener("click", () => newProjectFromImport().catch((e) => toast(e.message)));
 $("#hubOpenScut").addEventListener("click", () => openProject().catch((e) => toast(e.message)));
 $("#btnHub").addEventListener("click", () => showHub().catch((e) => toast(e.message)));
+$("#projFolder").addEventListener("click", () => { if (S.pid) api.post(`/api/projects/${S.pid}/reveal`).catch((e) => toast(e.message)); });
 
 // ------------------------------------------------------------- wiring ------
 $$(".tab").forEach((b) => b.addEventListener("click", () => {
   $$(".tab").forEach((x) => x.classList.toggle("active", x === b));
   $$(".tabpane").forEach((p) => p.classList.toggle("hidden", p.id !== "tab-" + b.dataset.tab));
+  if (G) G.from("#tab-" + b.dataset.tab, { autoAlpha: 0, y: 8, duration: 0.3, ease: EASE, clearProps: "all" });
 }));
 $("#btnImport").addEventListener("click", async () => {
   try {
@@ -1499,7 +1765,8 @@ document.addEventListener("keydown", (e) => {
   const tag = (e.target.tagName || "").toLowerCase();
   const typing = tag === "textarea" || (tag === "input" && !["range", "checkbox"].includes(e.target.type)) || tag === "select";
   const ctrl = e.ctrlKey || e.metaKey;
-  if (!hubEl.classList.contains("hidden")) return; // hub has its own controls
+  if (hubVisible()) return; // hub has its own controls
+  if (ctrl && e.shiftKey && e.key.toLowerCase() === "h") { e.preventDefault(); showHub().catch((er) => toast(er.message)); return; }
   if (ctrl && e.key.toLowerCase() === "s") { e.preventDefault(); saveProject(e.shiftKey).catch((er) => toast(er.message)); return; }
   if (ctrl && e.key.toLowerCase() === "o") { e.preventDefault(); openProject().catch((er) => toast(er.message)); return; }
   if (ctrl && e.key.toLowerCase() === "e") { e.preventDefault(); openExport(); return; }
@@ -1544,7 +1811,9 @@ document.addEventListener("visibilitychange", ping);
     warn.push(`Usando ${ENC_NAMES[enc.video[0]]} para exportar.`);
   }
   if (!enc.full_decoders) {
-    warn.push("Tu ffmpeg es la versión limitada de Fedora: no abre videos HEVC/H.265 y no incluye x264. Para soporte completo ejecuta en una terminal: <code>sudo dnf swap ffmpeg-free ffmpeg --allowerasing</code>");
+    warn.push(S.server.platform === "windows"
+      ? "Tu ffmpeg no abre videos HEVC/H.265. Instala la versión completa en una terminal: <code>winget install Gyan.FFmpeg</code>"
+      : "Tu ffmpeg es la versión limitada de Fedora: no abre videos HEVC/H.265 y no incluye x264. Para soporte completo ejecuta en una terminal: <code>sudo dnf swap ffmpeg-free ffmpeg --allowerasing</code>");
   }
   if (warn.length) { $("#warn").innerHTML = warn.join(" "); $("#warn").classList.remove("hidden"); }
   S.pps = zoomToPps(+$("#zoom").value);
@@ -1554,7 +1823,7 @@ document.addEventListener("visibilitychange", ping);
   // (#p=<id> in the URL) returns to that same project.
   const pid = (location.hash.match(/^#p=([0-9a-f]{12})$/) || [])[1];
   if (pid) {
-    try { await openLibraryProject(pid); return; } catch { /* deleted: fall back to the hub */ }
+    try { await openLibraryProject(pid, { animate: false }); return; } catch { /* deleted: fall back to the hub */ }
   }
   await showHub();
 })();

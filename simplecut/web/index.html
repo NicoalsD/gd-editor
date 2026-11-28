@@ -8,17 +8,18 @@
 </head>
 <body>
 <header class="topbar">
-  <button class="brand brand-btn" id="btnHub" title="Volver a Proyectos"><span class="logo">✂</span> SimpleCut <span class="back">‹ Proyectos</span></button>
-  <input id="projName" class="proj-name" value="Proyecto sin título" spellcheck="false" aria-label="Nombre del proyecto">
-  <div class="top-actions">
-    <button class="ghost" id="btnNew" title="Proyecto nuevo">Nuevo</button>
-    <button class="ghost" id="btnOpen" title="Abrir proyecto (Ctrl+O)">Abrir</button>
-    <button class="ghost" id="btnSave" title="Guardar proyecto (Ctrl+S)">Guardar</button>
+  <div class="top-left">
+    <button class="brand brand-btn" id="btnHub" title="Volver al inicio (Ctrl+Shift+H)"><span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span> <span class="back">‹ Inicio</span></button>
     <span class="sep"></span>
     <button class="icon" id="btnUndo" title="Deshacer (Ctrl+Z)">↶</button>
     <button class="icon" id="btnRedo" title="Rehacer (Ctrl+Shift+Z)">↷</button>
-    <span class="sep"></span>
-    <button class="primary" id="btnExport">⤓ Exportar</button>
+  </div>
+  <input id="projName" class="proj-name" value="Proyecto sin título" spellcheck="false" aria-label="Nombre del proyecto">
+  <div class="top-actions">
+    <button class="ghost" id="btnNew" title="Proyecto nuevo">Nuevo</button>
+    <button class="ghost" id="btnOpen" title="Abrir un .scut (Ctrl+O)">Abrir</button>
+    <button class="ghost" id="btnSave" title="Guardar una copia .scut (Ctrl+S)">Guardar .scut</button>
+    <button class="primary grad" id="btnExport" title="Exportar (Ctrl+E)">⤓ Exportar</button>
   </div>
 </header>
 
@@ -26,9 +27,9 @@
 
 <main class="workspace">
   <aside class="panel left">
-    <nav class="tabs">
-      <button class="tab active" data-tab="media">Medios</button>
-      <button class="tab" data-tab="text">Texto</button>
+    <nav class="tabs" aria-label="Paneles">
+      <button class="tab active" data-tab="media" title="Medios"><span class="ti">▣</span><span>Medios</span></button>
+      <button class="tab" data-tab="text" title="Texto"><span class="ti">T</span><span>Texto</span></button>
     </nav>
     <section class="tabpane" id="tab-media">
       <button class="import-btn" id="btnImport">＋ Importar videos o audio</button>
@@ -101,6 +102,18 @@
   </div>
 </section>
 
+<footer class="keys" id="editorKeys">
+  <span><kbd>Espacio</kbd> reproducir</span>
+  <span><kbd>S</kbd> dividir</span>
+  <span><kbd>T</kbd> texto</span>
+  <span><kbd>←</kbd><kbd>→</kbd> frame</span>
+  <span><kbd>Ctrl</kbd><kbd>Z</kbd> deshacer</span>
+  <span><kbd>Ctrl</kbd><kbd>E</kbd> exportar</span>
+  <span><kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>H</kbd> proyectos</span>
+  <span class="grow"></span>
+  <button class="path" id="projFolder" title="Abrir la carpeta del proyecto"></button>
+</footer>
+
 <dialog id="exportDlg" class="dlg">
   <form method="dialog" id="exportForm">
     <h2>Exportar a MP4</h2>
@@ -126,21 +139,56 @@
   </form>
 </dialog>
 
-<section id="hub" class="hub" aria-label="Proyectos">
-  <header class="hub-top">
-    <div class="brand"><span class="logo">✂</span> SimpleCut</div>
-    <div class="hub-actions">
-      <button class="ghost" id="hubOpenScut" title="Abrir un archivo .scut">Abrir archivo…</button>
-      <button class="primary" id="hubNew">＋ Nuevo proyecto</button>
+<section id="hub" class="hub" aria-label="Inicio">
+  <aside class="hub-side">
+    <div class="brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span> SimpleCut</div>
+    <nav class="side-nav">
+      <button class="nav-item active" data-go="hubBody"><span class="ni">⌂</span>Inicio</button>
+      <button class="nav-item" data-go="secProjects"><span class="ni">▦</span>Proyectos <span class="count" id="projCount"></span></button>
+      <button class="nav-item" data-go="secClips"><span class="ni">▶</span>Clips <span class="count" id="clipCount"></span></button>
+    </nav>
+    <div class="side-foot">
+      <div class="store" id="store">
+        <div class="store-top"><span>Videos\GD</span><b id="libSize"></b></div>
+        <div class="store-bar" id="storeBar"></div>
+        <div class="store-legend" id="storeLegend"></div>
+        <div class="store-free" id="storeFree"></div>
+      </div>
+      <button class="nav-item" id="hubProjectsFolder"><span class="ni">📁</span>Carpeta de proyectos</button>
     </div>
-  </header>
-  <div class="hub-body">
-    <h1>Proyectos</h1>
-    <div id="hubGrid" class="hub-grid"></div>
-  </div>
+  </aside>
+  <main class="hub-main" id="hubBody">
+    <header class="hub-head">
+      <h1>Hola, ¿qué editamos hoy?</h1>
+      <span class="grow"></span>
+      <input id="hubFilter" class="search" type="search" placeholder="Buscar proyectos y clips   /" spellcheck="false" aria-label="Buscar">
+      <button class="ghost" id="hubOpenScut" title="Abrir un archivo .scut (O)">Abrir .scut</button>
+    </header>
+    <section class="create-row">
+      <button class="create-card" id="hubNew" title="Nuevo proyecto (N)">
+        <span class="create-plus">+</span>
+        <span class="create-txt"><b>Crear proyecto</b><small>Carpeta nueva en 02_Proyectos</small></span>
+      </button>
+      <button class="quick" id="hubFromClip" title="Proyecto con el clip más reciente (L)">
+        <span class="q-ico">▶</span><span class="q-txt"><b>Desde el último clip</b><small id="lastClipName">—</small></span>
+      </button>
+      <button class="quick" id="hubImport" title="Proyecto a partir de un archivo (I)">
+        <span class="q-ico">⤓</span><span class="q-txt"><b>Importar archivo…</b><small>Video de cualquier carpeta</small></span>
+      </button>
+    </section>
+    <section id="secClips" class="hub-sec">
+      <div class="sec-head"><h2>Clips recientes</h2><span class="sec-hint">Enter crea un proyecto con el clip</span></div>
+      <div class="clip-strip" id="clipList"></div>
+    </section>
+    <section id="secProjects" class="hub-sec">
+      <div class="sec-head"><h2>Proyectos</h2><span class="sec-hint" id="projHint"></span></div>
+      <div class="pgrid" id="projList"></div>
+    </section>
+  </main>
 </section>
 
 <div id="toast" class="toast"></div>
+<script src="/static/vendor/gsap.min.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
