@@ -20,8 +20,9 @@ import os
 import subprocess
 import threading
 
-CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME",
-                                    os.path.expanduser("~/.cache")), "simplecut")
+from .osutil import cache_dir
+
+CACHE = cache_dir()
 PEAKS_PER_SEC = 50
 PEAK_RATE = 4000  # samples/s used for waveform analysis
 
@@ -51,7 +52,7 @@ def probe(path: str) -> dict:
     r = subprocess.run(
         ["ffprobe", "-v", "error", "-print_format", "json",
          "-show_format", "-show_streams", path],
-        capture_output=True, text=True, timeout=60)
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip() or "No se pudo leer el archivo")
     data = json.loads(r.stdout)
@@ -171,7 +172,8 @@ class MediaStore:
     def _ffmpeg_progress(self, cmd, dur, on_progress):
         cmd = cmd + ["-progress", "pipe:1", "-nostats"]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True)
+                                stderr=subprocess.PIPE, text=True,
+                                encoding="utf-8", errors="replace")
         for line in proc.stdout:
             if line.startswith("out_time_us="):
                 try:

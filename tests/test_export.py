@@ -17,14 +17,14 @@ from simplecut import export, media, fonts  # noqa: E402
 def ffprobe(path):
     r = subprocess.run(["ffprobe", "-v", "error", "-print_format", "json",
                         "-show_streams", "-show_format", path],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     return json.loads(r.stdout)
 
 
 def volume_db(path, stream):
     r = subprocess.run(["ffmpeg", "-v", "info", "-i", path, "-map", f"0:a:{stream}",
                         "-af", "volumedetect", "-f", "null", "-"],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     for line in r.stderr.splitlines():
         if "mean_volume" in line:
             return float(line.split(":")[1].split()[0])

@@ -14,7 +14,11 @@ import time
 import urllib.request
 import webbrowser
 
-from . import server
+from . import osutil
+
+osutil.ensure_ffmpeg_on_path()  # before server import probes encoders/fonts
+
+from . import server  # noqa: E402
 
 PORT = int(os.environ.get("SIMPLECUT_PORT", "8765"))
 # Seconds without any open tab before the server quits. Browsers throttle

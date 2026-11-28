@@ -151,8 +151,14 @@ def _f(x: float) -> str:
 
 def _esc_path(p: str) -> str:
     """Escape a path for use as a filter option value inside filter_complex."""
+    # ffmpeg accepts forward slashes on Windows; backslashes would be eaten
+    # by the filter-graph escaping.
+    p = p.replace("\\", "/")
     if "'" not in p:
-        return "'" + p + "'"  # quoting protects : , ; [ ] at both levels
+        # Quotes protect , ; [ ] at the graph level (and are stripped there);
+        # the option parser then still splits on ':', so a drive letter
+        # (C:/...) needs its colon escaped for that second level.
+        return "'" + p.replace(":", "\\:") + "'"
     for ch in "\\':,;[]":
         p = p.replace(ch, "\\" + ch)
     return p

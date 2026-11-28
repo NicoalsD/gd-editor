@@ -3,16 +3,27 @@
 import os
 import subprocess
 
+WIN = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+WIN_USER = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts")
+
 CANDIDATES = [
-    ("montserrat", "Montserrat", ["/usr/share/fonts/julietaula-montserrat-fonts/Montserrat-ExtraBold.otf",
+    ("montserrat", "Montserrat", [os.path.join(WIN_USER, "Montserrat-ExtraBold.ttf"),
+                                  os.path.join(WIN, "Montserrat-ExtraBold.ttf"),
+                                  "/usr/share/fonts/julietaula-montserrat-fonts/Montserrat-ExtraBold.otf",
                                   "/usr/share/fonts/julietaula-montserrat-fonts/Montserrat-Bold.otf"]),
-    ("sans", "Sans Bold", ["/usr/share/fonts/liberation-sans-fonts/LiberationSans-Bold.ttf",
+    ("black", "Arial Black", [os.path.join(WIN, "ariblk.ttf")]),
+    ("segoe", "Segoe UI Black", [os.path.join(WIN, "seguibl.ttf"), os.path.join(WIN, "segoeuib.ttf")]),
+    ("impact", "Impact", [os.path.join(WIN, "impact.ttf")]),
+    ("bahn", "Bahnschrift", [os.path.join(WIN, "bahnschrift.ttf")]),
+    ("sans", "Sans Bold", [os.path.join(WIN, "arialbd.ttf"),
+                           "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Bold.ttf",
                            "/usr/share/fonts/urw-base35/NimbusSans-Bold.otf"]),
     ("redhat", "Red Hat", ["/usr/share/fonts/redhat/RedHatDisplay-Bold.otf",
                            "/usr/share/fonts/redhat/RedHatText-Bold.otf"]),
     ("comfortaa", "Comfortaa", ["/usr/share/fonts/aajohan-comfortaa-fonts/Comfortaa-Bold.otf",
                                 "/usr/share/fonts/aajohan-comfortaa-fonts/Comfortaa-SemiBold.otf"]),
-    ("serif", "Serif Bold", ["/usr/share/fonts/liberation-serif-fonts/LiberationSerif-Bold.ttf"]),
+    ("serif", "Serif Bold", [os.path.join(WIN, "georgiab.ttf"),
+                             "/usr/share/fonts/liberation-serif-fonts/LiberationSerif-Bold.ttf"]),
 ]
 
 
