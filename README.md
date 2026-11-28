@@ -48,14 +48,14 @@ Pantalla al estilo CapCut: barra lateral con el uso de la biblioteca, una tarjet
 ## Editor
 
 - Importa MP4, MKV, MOV, WebM y audio. **Cada pista de audio** de un clip (juego y micrófono de NVIDIA u OBS) es un carril propio, con volumen, silencio y fades.
-- Timeline magnético: dividir (`S`), recortar arrastrando los bordes, reordenar, eliminar (`Supr`).
+- Timeline magnético: dividir (`S`), **`Q` corta todo lo que está antes del cursor y `W` todo lo que está después** (como CapCut), recortar arrastrando los bordes, reordenar, eliminar (`Supr`). La rueda del ratón desplaza el timeline en horizontal; `Ctrl+rueda` hace zoom.
 - Lienzo 16:9, 9:16, 1:1, 4:5. Encuadre por clip: *Ajustar*, *Rellenar* o *Desenfoque* (el juego completo sobre un fondo desenfocado, ideal para Shorts).
 - Textos con fuente, color, contorno, caja, posición y fades.
 - Deshacer y rehacer, y autoguardado. `Ctrl+Shift+H` vuelve al inicio.
 
 ## Diseño
 
-Tema oscuro donde todos los acentos salen de una sola variable `--hue`, que GSAP hace girar por la rueda de color cada 90 s (video = hue, audio = +120°, música = +200°, texto = +300°). Las transiciones (inicio ↔ editor, tarjetas, diálogo de exportación, progreso, toasts) usan GSAP 3.13 (`simplecut/web/vendor/`). Con «reducir movimiento» activado en Windows, todo es instantáneo y el color queda fijo.
+Tema oscuro donde todos los acentos salen de una sola variable `--hue`, que GSAP hace girar por la rueda de color cada 90 s (video = hue, audio = +120°, música = +200°, texto = +300°). Las transiciones (inicio ↔ editor, tarjetas, diálogo de exportación, progreso, toasts) usan GSAP 3.13 (`simplecut/web/vendor/`). Los iconos son de [Lucide](https://lucide.dev) (licencia ISC), empaquetados en `vendor/icons.svg` solo con los que se usan. Los acentos tienen una luminosidad fija para que el texto oscuro sobre ellos (por ejemplo, en el botón Exportar) cumpla un contraste de 4.5:1 con cualquier tono. Con «reducir movimiento» activado en Windows, todo es instantáneo y el color queda fijo.
 
 ## Presets de exportación (MP4, H.264 + AAC)
 

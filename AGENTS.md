@@ -83,6 +83,7 @@ real path, size and mtime. Projects store media paths and re-import them.
   `S.folder` its folder. When switching projects, go through
   `openLibraryProject` / `showHub`. They flush the save and call
   `resetClientState()`.
+- Icons: Lucide symbols in `web/vendor/icons.svg` (rebuild by adding names to the sprite), rendered with `ic(name)`; never emoji or Unicode glyphs.
 - Theme: every accent is derived from the CSS variable `--hue`; a GSAP tween
   rotates it (written only when the integer changes). New colours should be
   `hsl(calc(var(--hue) + offset) …)` rather than fixed hex values.
