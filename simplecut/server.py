@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import mimetypes
 import os
@@ -14,7 +15,7 @@ import time
 import unicodedata
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from . import export, fonts, osutil
 from .media import MediaStore
@@ -209,10 +210,46 @@ def gd_library(force: bool = False) -> dict:
         cats.append({"id": name, "label": label or name, "size": size, "files": files,
                      "path": os.path.join(root, name)})
     recent.sort(key=lambda r: r["mtime"], reverse=True)
+    try:
+        du = shutil.disk_usage(root if os.path.isdir(root) else osutil.videos_dir())
+        disk = {"total": du.total, "free": du.free}
+    except OSError:
+        disk = None
     data = {"root": root, "projectsRoot": PROJECTS, "categories": cats,
-            "recent": recent[:12]}
+            "recent": recent[:12], "disk": disk}
     LIB_CACHE.update(t=time.time(), data=data)
     return data
+
+
+THUMB_LOCK = threading.Semaphore(3)
+
+
+def clip_thumb(path: str) -> str | None:
+    """Poster frame for a clip in the GD library (hub cards). Only files
+    under the GD root are accepted; results are cached by path+mtime."""
+    try:
+        real = os.path.realpath(path)
+        root = os.path.realpath(osutil.gd_root())
+        if os.path.commonpath([real, root]) != root or not os.path.isfile(real):
+            return None
+        if os.path.splitext(real)[1].lower() not in VIDEO_EXTS:
+            return None
+        st = os.stat(real)
+    except (OSError, ValueError):
+        return None
+    key = hashlib.sha1(f"{real}|{st.st_size}|{int(st.st_mtime)}".encode()).hexdigest()[:16]
+    out = os.path.join(osutil.cache_dir(), "clipthumbs", key + ".jpg")
+    if os.path.exists(out):
+        return out
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with THUMB_LOCK:
+        for t in ("2", "0"):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", t, "-i", real, "-frames:v", "1",
+                            "-vf", "scale=480:-2", "-q:v", "4", out],
+                           capture_output=True, timeout=60)
+            if os.path.exists(out):
+                return out
+    return None
 
 
 # ------------------------------------------------------------- export jobs --
@@ -372,6 +409,10 @@ class Handler(BaseHTTPRequestHandler):
             })
         if path == "/api/library":
             return self._json(gd_library())
+        if path == "/api/clipthumb":
+            q = parse_qs(urlparse(self.path).query).get("p", [""])[0]
+            thumb = clip_thumb(q)
+            return self._send_file(thumb, "image/jpeg") if thumb else self._err("no", 404)
         m = re.fullmatch(r"/api/media/([0-9a-f]{16})", path)
         if m:
             info = STORE.get(m.group(1))

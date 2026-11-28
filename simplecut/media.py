@@ -93,7 +93,7 @@ def probe(path: str) -> dict:
         tags = {k.lower(): v for k, v in (a.get("tags", {}) or {}).items()}
         title = (tags.get("title") or "").strip()
         handler = (tags.get("handler_name") or "").strip()
-        if not title and handler not in ("", "SoundHandler"):
+        if not title and handler not in ("", "SoundHandler", "SoundHandle"):
             title = handler
         info["audio"].append({
             "index": i, "codec": a.get("codec_name"),
