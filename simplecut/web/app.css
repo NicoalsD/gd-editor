@@ -366,6 +366,9 @@ input[type=checkbox] { accent-color: var(--accent); }
 .card .ph { position: absolute; inset: 0; display: grid; place-items: center; color: #ffffff40; background: linear-gradient(135deg, hsl(var(--h, var(--hue)) 40% 16%), #111114); }
 .card .chip { position: absolute; left: 8px; top: 8px; z-index: 1; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 6px; background: #000000a0; backdrop-filter: blur(6px); color: var(--text); }
 .card .chip.c { color: hsl(var(--h, var(--hue)) 90% 75%); }
+/* clip already used by a project: opening it goes to that project */
+.card .chip.in-use { top: auto; bottom: 8px; display: inline-flex; align-items: center; gap: 5px; color: var(--accent-ink); background: var(--accent); backdrop-filter: none; }
+.card .chip.in-use .i { width: 12px; height: 12px; }
 .card .dur { position: absolute; right: 8px; bottom: 7px; z-index: 1; font-family: var(--mono); font-size: 11px; color: #fff; text-shadow: 0 1px 3px #000; }
 .card .play-hint { position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; opacity: 0; transition: opacity .2s; }
 .card .play-hint span { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); box-shadow: 0 6px 20px #0008; }

@@ -40,9 +40,10 @@ Pantalla al estilo CapCut: barra lateral con el uso de la biblioteca, una tarjet
 | Tecla | Acción |
 |---|---|
 | ← → ↑ ↓ | moverse entre tarjetas |
-| Enter | abrir el proyecto, o crear un proyecto con el clip |
+| Enter | abrir el proyecto; en un clip, abrir su proyecto (o crear uno si aún no tiene) |
 | N / L / I / O | nuevo · desde el último clip · importar · abrir .scut |
 | R / D / E / Supr | renombrar · duplicar · abrir carpeta · papelera (pulsa dos veces) |
+| Shift+Enter | en un clip que ya está en un proyecto: crear otro proyecto nuevo |
 | / | buscar |
 
 ## Editor

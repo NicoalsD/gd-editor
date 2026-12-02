@@ -152,7 +152,9 @@ def project_summary(doc: dict, folder: str = "") -> dict:
             "texts": len(proj.get("texts") or []),
             "media": len(proj.get("media") or {}), "mediaSize": media_size,
             "ratio": proj.get("ratio", "16:9"), "thumb": thumb, "path": doc.get("path"),
-            "folder": folder, "exports": exp_n, "exportsSize": exp_size}
+            "folder": folder, "exports": exp_n, "exportsSize": exp_size,
+            # source files, so the hub can tell which clips already have a project
+            "sources": [m.get("path") for m in (proj.get("media") or {}).values() if m.get("path")]}
 
 
 def list_projects() -> list[dict]:

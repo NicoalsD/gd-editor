@@ -1671,9 +1671,23 @@ async function newProjectFromPath(path, from) {
   if (ms[0]) { addMediaToTimeline(ms[0].id); S.undo = []; renderTimeline(); }
   toast("Proyecto creado con " + baseName(path));
 }
+// Paths compare case- and separator-insensitively (Windows).
+const pathKey = (p) => String(p || "").replace(/\//g, "\\").toLowerCase();
+// Projects that already use this clip, most recently edited first.
+function projectsUsing(path) {
+  const k = pathKey(path);
+  return H.projects.filter((p) => (p.sources || []).some((s) => pathKey(s) === k));
+}
+// Choosing a clip opens the project that already uses it instead of making a
+// second, identically named one. `fresh` forces a new project on purpose.
+async function openOrCreateFromPath(path, from, fresh = false) {
+  const used = fresh ? null : projectsUsing(path)[0];
+  if (used) return openLibraryProject(used.id, { from });
+  return newProjectFromPath(path, from);
+}
 async function newProjectFromImport() {
   const r = await api.post("/api/pick", { kind: "media" });
-  if (r.paths[0]) await newProjectFromPath(r.paths[0], $("#hubImport"));
+  if (r.paths[0]) await openOrCreateFromPath(r.paths[0], $("#hubImport"));
 }
 async function showHub() {
   await saveNow();
@@ -1719,7 +1733,7 @@ function renderSidebar(animate) {
   $("#projCount").textContent = H.projects.length || "";
   $("#clipCount").textContent = lib?.recent?.length || "";
   const last = lib?.recent?.[0];
-  $("#lastClipName").textContent = last ? clipTitle(last.name) : "—";
+  $("#lastClipName").textContent = last ? clipTitle(last.name) + (projectsUsing(last.path).length ? " · abrir proyecto" : "") : "—";
   $("#hubFromClip").disabled = !last;
   if (!lib) return;
   const cats = lib.categories.filter((c) => c.size > 1e6).sort((a, b) => b.size - a.size);
@@ -1743,10 +1757,14 @@ $$(".side-nav .nav-item").forEach((b) => b.addEventListener("click", () => {
 
 function clipCard(c) {
   const obs = /00_Raw-OBS/i.test(c.path);
-  return `<div class="card" tabindex="0" role="button" data-clip="${esc(c.path)}" title="${esc(c.path)}" style="--h:calc(var(--hue) + ${obs ? 200 : 120})">
+  const used = projectsUsing(c.path);
+  const title = used.length ? `Abrir «${used[0].name}»` : "Crear un proyecto con este clip";
+  return `<div class="card${used.length ? " used" : ""}" tabindex="0" role="button" data-clip="${esc(c.path)}" title="${esc(title)}" style="--h:calc(var(--hue) + ${obs ? 200 : 120})">
     <div class="thumb" style="background-image:url('/api/clipthumb?p=${encodeURIComponent(c.path)}')">
       <span class="chip c">${obs ? "OBS" : "NVIDIA"}</span>
-      <span class="play-hint"><span>${ic("plus")}</span></span>
+      ${used.length ? `<span class="chip in-use">${ic("folder-open")}${used.length > 1 ? used.length + " proyectos" : "En proyecto"}</span>
+      <span class="menu"><button data-act="fresh" title="Nuevo proyecto con este clip (Shift+Enter)" aria-label="Nuevo proyecto con este clip">${ic("plus")}</button></span>` : ""}
+      <span class="play-hint"><span>${ic(used.length ? "play" : "plus")}</span></span>
     </div>
     <div class="info"><div class="name">${esc(clipTitle(c.name))}</div><div class="sub">${ago(c.mtime)} · ${fmtBytes(c.size)}</div></div>
   </div>`;
@@ -1817,7 +1835,7 @@ function moveFocus(dir) {
 
 async function hubActivate(card, act) {
   if (!card) return;
-  if (card.dataset.clip) return newProjectFromPath(card.dataset.clip, card);
+  if (card.dataset.clip) return openOrCreateFromPath(card.dataset.clip, card, act === "fresh");
   const pid = card.dataset.pid;
   if (!pid) return;
   if (act === "folder") return api.post(`/api/projects/${pid}/reveal`);
@@ -1889,19 +1907,19 @@ document.addEventListener("keydown", (e) => {
   const k = e.key;
   const arrows = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
   if (arrows[k]) { e.preventDefault(); moveFocus(arrows[k]); }
-  else if (k === "Enter" && card) { e.preventDefault(); run(hubActivate(card)); }
+  else if (k === "Enter" && card) { e.preventDefault(); run(hubActivate(card, e.shiftKey ? "fresh" : undefined)); }
   else if (k === "/") { e.preventDefault(); $("#hubFilter").focus(); }
   else if (k === "n" || k === "N") run(newLibraryProject(null, $("#hubNew")));
   else if (k === "o" || k === "O") run(openProject());
   else if (k === "i" || k === "I") run(newProjectFromImport());
-  else if ((k === "l" || k === "L") && H.lib?.recent?.[0]) run(newProjectFromPath(H.lib.recent[0].path, $("#hubFromClip")));
+  else if ((k === "l" || k === "L") && H.lib?.recent?.[0]) run(openOrCreateFromPath(H.lib.recent[0].path, $("#hubFromClip")));
   else if (card?.dataset.pid) {
     const act = { r: "rename", R: "rename", d: "dup", D: "dup", e: "folder", E: "folder", Delete: "del", Backspace: "del" }[k];
     if (act) { e.preventDefault(); run(hubActivate(card, act)); }
   }
 });
 $("#hubNew").addEventListener("click", () => newLibraryProject(null, $("#hubNew")).catch((e) => toast(e.message)));
-$("#hubFromClip").addEventListener("click", () => { const c = H.lib?.recent?.[0]; if (c) newProjectFromPath(c.path, $("#hubFromClip")).catch((e) => toast(e.message)); });
+$("#hubFromClip").addEventListener("click", () => { const c = H.lib?.recent?.[0]; if (c) openOrCreateFromPath(c.path, $("#hubFromClip")).catch((e) => toast(e.message)); });
 $("#hubImport").addEventListener("click", () => newProjectFromImport().catch((e) => toast(e.message)));
 $("#hubOpenScut").addEventListener("click", () => openProject().catch((e) => toast(e.message)));
 $("#btnHub").addEventListener("click", () => showHub().catch((e) => toast(e.message)));
