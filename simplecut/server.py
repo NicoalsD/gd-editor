@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import mimetypes
 import os
@@ -11,18 +12,18 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
-from . import export, fonts
+from . import export, fonts, osutil
 from .media import MediaStore
 
 WEB = os.path.join(os.path.dirname(__file__), "web")
-DATA = os.path.join(os.environ.get("XDG_DATA_HOME",
-                                   os.path.expanduser("~/.local/share")), "simplecut")
-PROJECTS = os.path.join(DATA, "projects")
-os.makedirs(PROJECTS, exist_ok=True)
+PROJECTS = osutil.projects_root()
+PROJECT_FILE = "proyecto.json"
+EXPORTS = "exports"
 PID_RE = r"[0-9a-f]{12}"
 
 STORE = MediaStore()
@@ -31,52 +32,133 @@ FONT_MAP = {f["id"]: f["path"] for f in FONTS}
 ENCODERS: dict = {}
 JOBS: dict[str, dict] = {}
 LAST_PING = [0.0]  # last heartbeat from an open editor tab
+LIB_LOCK = threading.Lock()  # project folders are created/renamed under this
 
-VIDEO_FILTER = ("Videos y audio | *.mkv *.mp4 *.mov *.webm *.avi *.m4v *.ts *.flv "
-                "*.mp3 *.wav *.m4a *.aac *.ogg *.opus *.flac "
-                "*.MKV *.MP4 *.MOV *.WEBM *.MP3 *.WAV")
-
-
-def videos_dir() -> str:
-    try:
-        d = subprocess.run(["xdg-user-dir", "VIDEOS"], capture_output=True,
-                           text=True, timeout=5).stdout.strip()
-        if d and os.path.isdir(d):
-            return d
-    except Exception:
-        pass
-    return os.path.expanduser("~")
+# Open editor tabs: id -> last heartbeat. A tab pings every 20 s and says
+# goodbye when it closes, so app.py can quit as soon as the last tab is gone
+# (a tab that vanishes without a goodbye times out instead).
+TABS: dict[str, float] = {}
+TABS_LOCK = threading.Lock()
+TAB_RE = r"[0-9a-z]{6,16}"
 
 
-def zenity(args: list[str]) -> list[str]:
-    if not shutil.which("zenity"):
-        raise RuntimeError("Instala zenity para usar los diálogos de archivos")
-    r = subprocess.run(["zenity", *args], capture_output=True, text=True)
-    if r.returncode != 0:
-        return []
-    return [p for p in r.stdout.strip().split("\n") if p]
+def tab_seen(tab: str):
+    with TABS_LOCK:
+        TABS[tab] = time.time()
+
+
+def tab_gone(tab: str):
+    with TABS_LOCK:
+        TABS.pop(tab, None)
+
+
+def live_tabs(max_age: float) -> int:
+    now = time.time()
+    with TABS_LOCK:
+        for t in [t for t, seen in TABS.items() if now - seen > max_age]:
+            del TABS[t]
+        return len(TABS)
 
 
 # ---------------------------------------------------------- project library --
-# Each project lives in DATA/projects/<id>.json as {"project": {...},
-# "path": optional linked .scut file, "updated": epoch seconds}.
+# Every project is a folder:  PROJECTS/<kebab-name>/proyecto.json  holding
+# {"id", "project": {...}, "path": optional linked .scut, "updated": epoch},
+# plus PROJECTS/<kebab-name>/exports/ where its videos are exported. The id
+# (12 hex chars) is stable; the folder follows the project name.
 
-def project_file(pid: str) -> str:
+def slugify(name: str) -> str:
+    s = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode()
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", s).strip("-").lower()
+    return s[:60].strip("-") or "proyecto"
+
+
+def _project_dirs():
+    """Yield (pid, folder) for every project folder."""
+    try:
+        names = os.listdir(PROJECTS)
+    except FileNotFoundError:
+        return
+    for name in names:
+        folder = os.path.join(PROJECTS, name)
+        f = os.path.join(folder, PROJECT_FILE)
+        if not os.path.isfile(f):
+            continue
+        try:
+            with open(f, encoding="utf-8") as fh:
+                pid = json.load(fh).get("id")
+        except (OSError, json.JSONDecodeError):
+            continue
+        if pid and re.fullmatch(PID_RE, pid):
+            yield pid, folder
+
+
+def project_dir(pid: str) -> str:
     if not re.fullmatch(PID_RE, pid or ""):
         raise ValueError("id de proyecto inválido")
-    return os.path.join(PROJECTS, pid + ".json")
+    for p, folder in _project_dirs():
+        if p == pid:
+            return folder
+    raise FileNotFoundError("El proyecto no existe")
 
 
-def write_project(pid: str, doc: dict):
-    p = project_file(pid)
-    doc = {**doc, "id": pid, "updated": time.time()}
+def project_file(pid: str) -> str:
+    return os.path.join(project_dir(pid), PROJECT_FILE)
+
+
+def _free_folder(name: str, keep: str | None = None) -> str:
+    base = slugify(name)
+    cand, n = base, 2
+    while True:
+        folder = os.path.join(PROJECTS, cand)
+        if folder == keep or not os.path.exists(folder):
+            return folder
+        cand, n = f"{base}-{n}", n + 1
+
+
+def _write(folder: str, doc: dict) -> dict:
+    os.makedirs(os.path.join(folder, EXPORTS), exist_ok=True)
+    p = os.path.join(folder, PROJECT_FILE)
     with open(p + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(doc, f, ensure_ascii=False)
+        json.dump(doc, f, ensure_ascii=False, indent=1)
     os.replace(p + ".tmp", p)
     return doc
 
 
-def project_summary(doc: dict) -> dict:
+def create_project(doc: dict) -> tuple[str, dict]:
+    pid = uuid.uuid4().hex[:12]
+    with LIB_LOCK:
+        folder = _free_folder((doc.get("project") or {}).get("name") or "proyecto")
+        doc = _write(folder, {**doc, "id": pid, "updated": time.time()})
+    return pid, doc
+
+
+def write_project(pid: str, doc: dict) -> dict:
+    """Save; if the name changed, the folder is renamed to match (when free)."""
+    with LIB_LOCK:
+        folder = project_dir(pid)
+        want = _free_folder((doc.get("project") or {}).get("name") or "proyecto", keep=folder)
+        if want != folder:
+            try:
+                os.rename(folder, want)
+                folder = want
+            except OSError:
+                pass  # in use (e.g. Explorer open there): keep the old folder name
+        return _write(folder, {**doc, "id": pid, "updated": time.time()})
+
+
+def _exports_info(folder: str) -> tuple[int, int]:
+    n = size = 0
+    try:
+        for e in os.scandir(os.path.join(folder, EXPORTS)):
+            if e.is_file() and e.name.lower().endswith(".mp4"):
+                n += 1
+                size += e.stat().st_size
+    except OSError:
+        pass
+    return n, size
+
+
+def project_summary(doc: dict, folder: str = "") -> dict:
     proj = doc.get("project") or {}
     main = proj.get("main") or []
     dur = sum(max(0, (c.get("out") or 0) - (c.get("in") or 0)) for c in main)
@@ -88,44 +170,114 @@ def project_summary(doc: dict) -> dict:
                   if (proj.get("media") or {}).get(c.get("mediaId"), {}).get("hasVideo")), None)
     if thumb and not os.path.exists(os.path.join(STORE.folder(thumb), "thumb.jpg")):
         thumb = None
+    exp_n, exp_size = _exports_info(folder) if folder else (0, 0)
+    media_size = sum(int(m.get("size") or 0) for m in (proj.get("media") or {}).values())
     return {"id": doc.get("id"), "name": proj.get("name") or "Proyecto sin título",
             "updated": doc.get("updated", 0), "duration": dur, "clips": len(main),
-            "media": len(proj.get("media") or {}), "ratio": proj.get("ratio", "16:9"),
-            "thumb": thumb, "path": doc.get("path")}
+            "texts": len(proj.get("texts") or []),
+            "media": len(proj.get("media") or {}), "mediaSize": media_size,
+            "ratio": proj.get("ratio", "16:9"), "thumb": thumb, "path": doc.get("path"),
+            "folder": folder, "exports": exp_n, "exportsSize": exp_size,
+            # source files, so the hub can tell which clips already have a project
+            "sources": [m.get("path") for m in (proj.get("media") or {}).values() if m.get("path")]}
 
 
 def list_projects() -> list[dict]:
     out = []
-    for fn in os.listdir(PROJECTS):
-        if not re.fullmatch(PID_RE + r"\.json", fn):
-            continue
+    for pid, folder in _project_dirs():
         try:
-            with open(os.path.join(PROJECTS, fn), encoding="utf-8") as f:
+            with open(os.path.join(folder, PROJECT_FILE), encoding="utf-8") as f:
                 doc = json.load(f)
-            doc["id"] = fn[:-5]
-            out.append(project_summary(doc))
+            out.append(project_summary(doc, folder))
         except (OSError, json.JSONDecodeError):
             continue
     out.sort(key=lambda d: d["updated"], reverse=True)
     return out
 
 
-def migrate_autosave():
-    """Older versions kept a single autosave.json; turn it into the first
-    library project so no work is lost."""
-    old = os.path.join(DATA, "autosave.json")
-    if not os.path.exists(old):
-        return
+# ------------------------------------------------------------ GD library --
+# Summary of the Videos/GD folders for the hub's storage mosaic.
+
+LIB_CACHE: dict = {"t": 0.0, "data": None}
+VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".flv", ".ts"}
+
+
+def _scan(folder: str, recent: list | None = None, depth: int = 0) -> tuple[int, int]:
+    size = files = 0
     try:
-        with open(old, encoding="utf-8") as f:
-            doc = json.load(f)
-        proj = (doc or {}).get("project")
-        if proj and (proj.get("main") or proj.get("audio") or proj.get("texts")
-                     or proj.get("media")):
-            write_project(uuid.uuid4().hex[:12], {"project": proj, "path": doc.get("path")})
-        os.replace(old, old + ".migrated")
-    except (OSError, json.JSONDecodeError):
+        for e in os.scandir(folder):
+            if e.is_dir(follow_symlinks=False):
+                if depth < 6:
+                    s, f = _scan(e.path, recent, depth + 1)
+                    size, files = size + s, files + f
+            elif e.is_file():
+                st = e.stat()
+                size, files = size + st.st_size, files + 1
+                if recent is not None and os.path.splitext(e.name)[1].lower() in VIDEO_EXTS:
+                    recent.append({"path": e.path, "name": e.name,
+                                   "size": st.st_size, "mtime": st.st_mtime})
+    except OSError:
         pass
+    return size, files
+
+
+def gd_library(force: bool = False) -> dict:
+    if not force and LIB_CACHE["data"] and time.time() - LIB_CACHE["t"] < 20:
+        return LIB_CACHE["data"]
+    root = osutil.gd_root()
+    cats, recent = [], []
+    try:
+        dirs = sorted(e.name for e in os.scandir(root) if e.is_dir())
+    except OSError:
+        dirs = []
+    for name in dirs:
+        collect = recent if name in ("00_Raw-OBS", "01_Clips-NVIDIA") else None
+        size, files = _scan(os.path.join(root, name), collect)
+        label = re.sub(r"^\d+_", "", name).replace("-", " ").replace("_", " ").strip()
+        cats.append({"id": name, "label": label or name, "size": size, "files": files,
+                     "path": os.path.join(root, name)})
+    recent.sort(key=lambda r: r["mtime"], reverse=True)
+    try:
+        du = shutil.disk_usage(root if os.path.isdir(root) else osutil.videos_dir())
+        disk = {"total": du.total, "free": du.free}
+    except OSError:
+        disk = None
+    data = {"root": root, "projectsRoot": PROJECTS, "categories": cats,
+            "recent": recent[:12], "disk": disk}
+    LIB_CACHE.update(t=time.time(), data=data)
+    return data
+
+
+THUMB_LOCK = threading.Semaphore(3)
+
+
+def clip_thumb(path: str) -> str | None:
+    """Poster frame for a clip in the GD library (hub cards). Only files
+    under the GD root are accepted; results are cached by path+mtime."""
+    try:
+        real = os.path.realpath(path)
+        root = os.path.realpath(osutil.gd_root())
+        if os.path.commonpath([real, root]) != root or not os.path.isfile(real):
+            return None
+        if os.path.splitext(real)[1].lower() not in VIDEO_EXTS:
+            return None
+        st = os.stat(real)
+    except (OSError, ValueError):
+        return None
+    key = hashlib.sha1(f"{real}|{st.st_size}|{int(st.st_mtime)}".encode()).hexdigest()[:16]
+    out = os.path.join(osutil.cache_dir(), "clipthumbs", key + ".jpg")
+    if os.path.exists(out):
+        return out
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with THUMB_LOCK:
+        for t in ("2", "0"):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-max_error_rate", "1", "-ss", t,
+                            "-i", real, "-frames:v", "1",
+                            "-vf", "setparams=color_trc=bt709,scale=480:-2", "-q:v", "4", out],
+                           capture_output=True, timeout=60)
+            if os.path.exists(out):
+                return out
+    return None
 
 
 # ------------------------------------------------------------- export jobs --
@@ -141,7 +293,8 @@ def run_export(job_id: str, project: dict, preset: str, out: str,
             target_mb=target_mb, separate_audio=separate)
         job.update(info=info, total=total)
         proc = subprocess.Popen(args, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True)
+                                stderr=subprocess.PIPE, text=True,
+                                encoding="utf-8", errors="replace")
         job["proc"] = proc
         err_lines: list[str] = []
 
@@ -274,13 +427,24 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_file(FONT_MAP[m.group(1)], "font/otf")
         if path == "/api/ping":
             LAST_PING[0] = time.time()
+            tab = parse_qs(urlparse(self.path).query).get("tab", [""])[0]
+            if re.fullmatch(TAB_RE, tab):
+                tab_seen(tab)
             return self._json({"ok": True})
         if path == "/api/state":
             return self._json({
                 "encoders": ENCODERS, "fonts": [{"id": f["id"], "name": f["name"]} for f in FONTS],
                 "presets": {k: {kk: vv for kk, vv in v.items()} for k, v in export.PRESETS.items()},
-                "videosDir": videos_dir(),
+                "videosDir": osutil.videos_dir(), "projectsRoot": PROJECTS,
+                "platform": "windows" if osutil.IS_WIN else "linux",
+                "tabs": len(TABS),
             })
+        if path == "/api/library":
+            return self._json(gd_library())
+        if path == "/api/clipthumb":
+            q = parse_qs(urlparse(self.path).query).get("p", [""])[0]
+            thumb = clip_thumb(q)
+            return self._send_file(thumb, "image/jpeg") if thumb else self._err("no", 404)
         m = re.fullmatch(r"/api/media/([0-9a-f]{16})", path)
         if m:
             info = STORE.get(m.group(1))
@@ -293,10 +457,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(list_projects())
         m = re.fullmatch(r"/api/projects/(" + PID_RE + ")", path)
         if m:
-            p = project_file(m.group(1))
-            if not os.path.exists(p):
+            try:
+                folder = project_dir(m.group(1))
+                with open(os.path.join(folder, PROJECT_FILE), encoding="utf-8") as f:
+                    doc = json.load(f)
+            except (OSError, json.JSONDecodeError):
                 return self._err("no existe", 404)
-            return self._send_file(p, "application/json")
+            doc["folder"] = folder
+            doc["exportsDir"] = os.path.join(folder, EXPORTS)
+            return self._json(doc)
         return self._err("no encontrado", 404)
 
     # --- POST
@@ -320,26 +489,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/pick":
             kind = body.get("kind")
             if kind == "media":
-                paths = zenity(["--file-selection", "--multiple", "--separator=\n",
-                                "--title=Importar videos o audio",
-                                f"--filename={videos_dir()}/", f"--file-filter={VIDEO_FILTER}",
-                                "--file-filter=Todos | *"])
+                paths = osutil.pick("open", osutil.import_dir())
             elif kind == "export":
-                paths = zenity(["--file-selection", "--save", "--confirm-overwrite",
-                                "--title=Guardar video como",
-                                f"--filename={body.get('suggest') or videos_dir() + '/video.mp4'}",
-                                "--file-filter=MP4 | *.mp4"])
+                paths = osutil.pick("save_mp4", osutil.videos_dir(), body.get("suggest"))
                 paths = [p if p.lower().endswith(".mp4") else p + ".mp4" for p in paths]
             elif kind == "project_save":
-                paths = zenity(["--file-selection", "--save", "--confirm-overwrite",
-                                "--title=Guardar proyecto",
-                                f"--filename={videos_dir()}/{body.get('name') or 'proyecto'}.scut",
-                                "--file-filter=Proyecto SimpleCut | *.scut"])
+                start = body.get("folder") or osutil.videos_dir()
+                name = slugify(body.get("name") or "proyecto") + ".scut"
+                paths = osutil.pick("save_scut", start, os.path.join(start, name))
                 paths = [p if p.endswith(".scut") else p + ".scut" for p in paths]
             elif kind == "project_open":
-                paths = zenity(["--file-selection", "--title=Abrir proyecto",
-                                f"--filename={videos_dir()}/",
-                                "--file-filter=Proyecto SimpleCut | *.scut"])
+                paths = osutil.pick("open_scut", PROJECTS if os.path.isdir(PROJECTS)
+                                    else osutil.videos_dir())
             else:
                 return self._err("tipo desconocido")
             return self._json({"paths": paths})
@@ -382,25 +543,29 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/projects":
             # create: optional "project"/"path" (e.g. an opened .scut file)
-            pid = uuid.uuid4().hex[:12]
-            doc = write_project(pid, {"project": body.get("project") or {},
-                                      "path": body.get("path")})
+            pid, doc = create_project({"project": body.get("project") or {},
+                                       "path": body.get("path")})
             return self._json({"id": pid, "updated": doc["updated"]})
-        m = re.fullmatch(r"/api/projects/(" + PID_RE + r")(/delete|/duplicate)?", path)
+        m = re.fullmatch(r"/api/projects/(" + PID_RE + r")(/delete|/duplicate|/reveal)?", path)
         if m:
             pid, action = m.group(1), m.group(2)
-            p = project_file(pid)
+            folder = project_dir(pid)
+            p = os.path.join(folder, PROJECT_FILE)
             if action == "/delete":
-                if os.path.exists(p):
-                    os.remove(p)
+                # The whole folder (with its exports) goes to the Recycle Bin.
+                # Source clips live elsewhere and are never touched.
+                with LIB_LOCK:
+                    osutil.trash(folder)
+                return self._json({"ok": True})
+            if action == "/reveal":
+                osutil.reveal(folder)
                 return self._json({"ok": True})
             if action == "/duplicate":
                 with open(p, encoding="utf-8") as f:
                     doc = json.load(f)
                 proj = doc.get("project") or {}
-                proj["name"] = (proj.get("name") or "Proyecto") + " (copia)"
-                nid = uuid.uuid4().hex[:12]
-                write_project(nid, {"project": proj, "path": None})
+                proj["name"] = (proj.get("name") or "Proyecto") + " copia"
+                nid, _ = create_project({"project": proj, "path": None})
                 return self._json({"id": nid})
             if "rename" in body:
                 with open(p, encoding="utf-8") as f:
@@ -410,7 +575,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True})
             doc = write_project(pid, {"project": body.get("project") or {},
                                       "path": body.get("path")})
-            return self._json({"ok": True, "updated": doc["updated"]})
+            return self._json({"ok": True, "updated": doc["updated"],
+                               "folder": project_dir(pid)})
 
         if path == "/api/project/save":
             p = os.path.abspath(os.path.expanduser(body["path"]))
@@ -422,18 +588,26 @@ class Handler(BaseHTTPRequestHandler):
             with open(body["path"], encoding="utf-8") as f:
                 return self._json(json.load(f))
 
+        if path == "/api/bye":
+            # POST + X-SimpleCut (checked above), so other sites can't close us
+            tab = str(body.get("tab", ""))
+            if re.fullmatch(TAB_RE, tab):
+                tab_gone(tab)
+            return self._json({"ok": True})
+
         if path == "/api/reveal":
-            target = body.get("path", "")
-            folder = os.path.dirname(target) if os.path.isfile(target) else target
-            subprocess.Popen(["xdg-open", folder], stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL)
+            target = os.path.abspath(body.get("path", ""))
+            if not os.path.exists(target):
+                target = os.path.dirname(target)
+            if os.path.exists(target):
+                osutil.reveal(target)
             return self._json({"ok": True})
 
         return self._err("no encontrado", 404)
 
 
 def start(port: int = 0) -> ThreadingHTTPServer:
-    migrate_autosave()
+    os.makedirs(PROJECTS, exist_ok=True)
     ENCODERS.update(export.probe_encoders())
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     srv.daemon_threads = True

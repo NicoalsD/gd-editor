@@ -6,7 +6,8 @@ The project model (JSON, shared with the web UI):
       "canvas": {"w": 1920, "h": 1080},
       "fps": 30,
       "media": {id: {"path", "duration", "hasVideo", "audio": [{"title", ...}]}},
-      "main":  [{"id", "mediaId", "in", "out", "fit", "vFadeIn", "vFadeOut",
+      "main":  [{"id", "mediaId", "in", "out", "fit", "zoom", "panX", "panY",
+                 "vFadeIn", "vFadeOut",
                  "aFadeIn", "aFadeOut", "audio": [{"volume", "muted"}]}],
       "audio": [{"id", "mediaId", "stream", "start", "in", "out", "volume",
                  "aFadeIn", "aFadeOut"}],
@@ -23,6 +24,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+
+from .media import SANE_COLOR, TOLERANT
 
 # ---------------------------------------------------------------- presets ---
 
@@ -151,8 +154,14 @@ def _f(x: float) -> str:
 
 def _esc_path(p: str) -> str:
     """Escape a path for use as a filter option value inside filter_complex."""
+    # ffmpeg accepts forward slashes on Windows; backslashes would be eaten
+    # by the filter-graph escaping.
+    p = p.replace("\\", "/")
     if "'" not in p:
-        return "'" + p + "'"  # quoting protects : , ; [ ] at both levels
+        # Quotes protect , ; [ ] at the graph level (and are stripped there);
+        # the option parser then still splits on ':', so a drive letter
+        # (C:/...) needs its colon escaped for that second level.
+        return "'" + p.replace(":", "\\:") + "'"
     for ch in "\\':,;[]":
         p = p.replace(ch, "\\" + ch)
     return p
@@ -189,7 +198,32 @@ def _afade(fi: float, fo: float, dur: float) -> str:
     return s
 
 
-def _fit_chain(src: str, out: str, fit: str, W: int, H: int, tag: str) -> str:
+def _framed_chain(src: str, out: str, fit: str, W: int, H: int, tag: str,
+                  zoom: float, px: float, py: float) -> str:
+    """Clip framed with zoom and position: the fitted picture is scaled by
+    `zoom`, centred, then moved by px/py canvas widths/heights (-1..1,
+    0 = centred). Anything outside the canvas is cropped by the overlay.
+    Same maths as frameTransform() in app.js."""
+    mode = "increase" if fit == "cover" else "decrease"
+    fg = (f"[fg{tag}]scale={_even(W * zoom)}:{_even(H * zoom)}:"
+          f"force_original_aspect_ratio={mode}:force_divisible_by=2[fs{tag}]")
+    if fit == "blur":
+        bw, bh = _even(W / 6), _even(H / 6)
+        bg = (f"[bg{tag}]scale={bw}:{bh}:force_original_aspect_ratio=increase,"
+              f"crop={bw}:{bh},boxblur=8:2,scale={W}:{H}[bb{tag}]")
+    else:  # black canvas that keeps the source's timing
+        bg = f"[bg{tag}]scale={W}:{H},drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill[bb{tag}]"
+    x = f"(W-w)/2+{_f(px * W)}"
+    y = f"(H-h)/2+{_f(py * H)}"
+    return (f"{src}split=2[bg{tag}][fg{tag}];{bg};{fg};"
+            f"[bb{tag}][fs{tag}]overlay=x={x}:y={y}{out}")
+
+
+def _fit_chain(src: str, out: str, fit: str, W: int, H: int, tag: str,
+               zoom: float = 1.0, px: float = 0.0, py: float = 0.0) -> str:
+    if abs(zoom - 1) > 1e-3 or abs(px) > 1e-3 or abs(py) > 1e-3:
+        return _framed_chain(src, out, fit, W, H, tag, max(zoom, 0.1),
+                             max(-1.0, min(1.0, px)), max(-1.0, min(1.0, py)))
     if fit == "cover":
         return (f"{src}scale={W}:{H}:force_original_aspect_ratio=increase,"
                 f"crop={W}:{H}{out}")
@@ -240,7 +274,7 @@ def build_command(project: dict, preset_id: str, encoders: dict, out_path: str,
     venc = (encoders.get("video") or ["libopenh264"])[0]
     aenc = encoders.get("audio", "aac")
 
-    args = [ffmpeg, "-hide_banner", "-nostdin", "-y"]
+    args = [ffmpeg, "-hide_banner", "-nostdin", "-y", *TOLERANT]
     if venc == "h264_vaapi":
         args += ["-vaapi_device", encoders["vaapi_device"]]
     graph: list[str] = []
@@ -263,8 +297,9 @@ def build_command(project: dict, preset_id: str, encoders: dict, out_path: str,
         d = clip_dur(c)
         idx = add_input(m["path"], float(c["in"]), d)
         chain = _fit_chain(
-            f"[{idx}:v:0]setpts=PTS-STARTPTS,fps={fps_s},",
-            f"[fit{i}]", c.get("fit", "contain"), W, H, str(i))
+            f"[{idx}:v:0]{SANE_COLOR},setpts=PTS-STARTPTS,fps={fps_s},",
+            f"[fit{i}]", c.get("fit", "contain"), W, H, str(i),
+            float(c.get("zoom") or 1), float(c.get("panX") or 0), float(c.get("panY") or 0))
         graph.append(chain)
         v = f"[fit{i}]setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=2"
         fi = min(float(c.get("vFadeIn") or 0), d)
