@@ -13,13 +13,23 @@ Con una GPU NVIDIA, la exportación puede usar NVENC; si no, usa x264.
 
 ## Ejecutar
 
-Doble clic en `SimpleCut.cmd`, o desde una terminal:
+**Acceso directo (recomendado):** créalo una vez y SimpleCut aparece en el Escritorio y en el menú Inicio, con su icono:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\install-shortcut.ps1
+```
+
+Al abrir el acceso directo se arranca el servidor sin ventana de consola y el editor se abre en tu navegador. Si vuelves a abrirlo con el editor ya abierto, solo se abre otra pestaña.
+
+**Al cerrar la última pestaña del editor, el servidor se cierra solo a los ~8 segundos** (recargar la página no lo cierra, y nunca se cierra durante una exportación). Si el navegador se cierra de golpe, sin avisar, el servidor se cierra a los 2,5 minutos. El registro queda en `%LOCALAPPDATA%\simplecut\simplecut.log`. Para quitar los accesos directos: `tools\install-shortcut.ps1 -Remove`. Si mueves el repo, vuelve a ejecutar el script.
+
+**Con consola** (para ver los mensajes): doble clic en `SimpleCut.cmd`, o en una terminal:
 
 ```powershell
 py -3 -m simplecut.app
 ```
 
-Abre http://127.0.0.1:8765. El servidor se cierra solo unos 2 minutos después de cerrar la última pestaña (nunca durante una exportación). En Linux: `./run.sh`.
+Abre http://127.0.0.1:8765. En Linux: `./run.sh`.
 
 ## Carpetas
 

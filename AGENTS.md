@@ -25,8 +25,12 @@ the server serves to the default browser.
 ```
 SimpleCut.cmd          Windows launcher;  run.sh / simplecut.desktop on Linux
 simplecut/app.py       starts the server on 127.0.0.1:8765 ($SIMPLECUT_PORT),
-                       opens the browser, exits ~150 s after the last tab's
-                       heartbeat (never during an export)
+                       opens the browser, exits ~8 s after the last tab says
+                       goodbye (or 150 s after its last heartbeat), never
+                       during an export; under pythonw logs to
+                       %LOCALAPPDATA%/simplecut/simplecut.log
+tools/install-shortcut.ps1  Desktop + Start menu shortcut (pyw, no console)
+tools/make_icon.py     draws assets/simplecut.ico and web/favicon.png
 simplecut/osutil.py    folders, ffmpeg lookup, dialogs, reveal, trash
 simplecut/server.py    HTTP routes, project folders, GD library, export jobs
 simplecut/media.py     probe + per-file cache (audio tracks, peaks, thumb, proxy)
@@ -73,6 +77,11 @@ real path, size and mtime. Projects store media paths and re-import them.
   must match `PID_RE`, and `/api/clipthumb` only accepts video files under
   the GD root. Validate any new route the same way.
 - Long work (proxies, exports) runs in daemon threads. Progress is polled.
+- Every tab pings `/api/ping?tab=<id>` and POSTs `/api/bye` on `pagehide`;
+  `server.TABS` tracks them and `app.py` quits when none are left.
+- `osutil.hide_child_consoles()` gives every child process
+  `CREATE_NO_WINDOW` on Windows, so ffmpeg never flashes a console under
+  pythonw. Don't spawn processes before it runs.
 
 ## Frontend architecture (`app.js`)
 

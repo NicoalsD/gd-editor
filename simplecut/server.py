@@ -34,6 +34,31 @@ JOBS: dict[str, dict] = {}
 LAST_PING = [0.0]  # last heartbeat from an open editor tab
 LIB_LOCK = threading.Lock()  # project folders are created/renamed under this
 
+# Open editor tabs: id -> last heartbeat. A tab pings every 20 s and says
+# goodbye when it closes, so app.py can quit as soon as the last tab is gone
+# (a tab that vanishes without a goodbye times out instead).
+TABS: dict[str, float] = {}
+TABS_LOCK = threading.Lock()
+TAB_RE = r"[0-9a-z]{6,16}"
+
+
+def tab_seen(tab: str):
+    with TABS_LOCK:
+        TABS[tab] = time.time()
+
+
+def tab_gone(tab: str):
+    with TABS_LOCK:
+        TABS.pop(tab, None)
+
+
+def live_tabs(max_age: float) -> int:
+    now = time.time()
+    with TABS_LOCK:
+        for t in [t for t, seen in TABS.items() if now - seen > max_age]:
+            del TABS[t]
+        return len(TABS)
+
 
 # ---------------------------------------------------------- project library --
 # Every project is a folder:  PROJECTS/<kebab-name>/proyecto.json  holding
@@ -402,6 +427,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_file(FONT_MAP[m.group(1)], "font/otf")
         if path == "/api/ping":
             LAST_PING[0] = time.time()
+            tab = parse_qs(urlparse(self.path).query).get("tab", [""])[0]
+            if re.fullmatch(TAB_RE, tab):
+                tab_seen(tab)
             return self._json({"ok": True})
         if path == "/api/state":
             return self._json({
@@ -409,6 +437,7 @@ class Handler(BaseHTTPRequestHandler):
                 "presets": {k: {kk: vv for kk, vv in v.items()} for k, v in export.PRESETS.items()},
                 "videosDir": osutil.videos_dir(), "projectsRoot": PROJECTS,
                 "platform": "windows" if osutil.IS_WIN else "linux",
+                "tabs": len(TABS),
             })
         if path == "/api/library":
             return self._json(gd_library())
@@ -558,6 +587,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/project/load":
             with open(body["path"], encoding="utf-8") as f:
                 return self._json(json.load(f))
+
+        if path == "/api/bye":
+            # POST + X-SimpleCut (checked above), so other sites can't close us
+            tab = str(body.get("tab", ""))
+            if re.fullmatch(TAB_RE, tab):
+                tab_gone(tab)
+            return self._json({"ok": True})
 
         if path == "/api/reveal":
             target = os.path.abspath(body.get("path", ""))

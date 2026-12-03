@@ -1992,10 +1992,18 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ------------------------------------------------------------------- boot --
-// heartbeat: the local server closes itself when no editor tab is open
-const ping = () => fetch("/api/ping").catch(() => {});
+// Heartbeat + goodbye: the local server quits a few seconds after the last
+// editor tab closes. Each tab has its own id so closing one of two tabs
+// doesn't stop the other; a reload says goodbye and the new page pings
+// again within the server's grace period.
+const TAB_ID = (uid() + uid()).slice(0, 12);
+const ping = () => fetch("/api/ping?tab=" + TAB_ID).catch(() => {});
 setInterval(ping, 20000);
 document.addEventListener("visibilitychange", ping);
+window.addEventListener("pageshow", ping); // back from the bfcache
+window.addEventListener("pagehide", () => {
+  fetch("/api/bye", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", "X-SimpleCut": "1" }, body: JSON.stringify({ tab: TAB_ID }) }).catch(() => {});
+});
 
 (async function boot() {
   ping();

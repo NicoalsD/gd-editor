@@ -57,6 +57,25 @@ def cache_dir() -> str:
                         "simplecut")
 
 
+# -------------------------------------------------------- child processes --
+
+def hide_child_consoles():
+    """On Windows, start every child process (ffmpeg, ffprobe, explorer...)
+    without its own console window. Without this, running under pythonw
+    (the desktop shortcut) flashes a black window for every ffmpeg call."""
+    if not IS_WIN or getattr(subprocess.Popen, "_sc_hidden", False):
+        return
+    orig = subprocess.Popen.__init__
+
+    def init(self, *args, **kwargs):
+        if not kwargs.get("creationflags"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        orig(self, *args, **kwargs)
+
+    subprocess.Popen.__init__ = init
+    subprocess.Popen._sc_hidden = True
+
+
 # ------------------------------------------------------------------- ffmpeg --
 
 def ensure_ffmpeg_on_path():
